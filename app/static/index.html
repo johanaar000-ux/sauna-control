@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content, user-scalable=no">
 <meta name="theme-color" content="#0b0b0d">
+<meta name="color-scheme" content="dark">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Sauna">
@@ -131,6 +133,10 @@
         <p id="schedNote" class="small muted"></p>
       </section>
 
+      <div id="installBox" class="hint hidden">
+        <p id="installText"></p>
+        <button id="installBtn" class="quiet hidden" type="button">Install</button>
+      </div>
       <div id="pushBox" class="push hidden">
         <p id="pushText"></p>
         <button id="pushBtn" class="secondary small-btn">Turn on notifications</button>
@@ -145,10 +151,14 @@
 
     <div id="panelFamily" class="panel hidden" role="tabpanel" aria-label="Family">
       <h2>Family</h2>
-      <p id="boardWeek" class="board"></p>
-      <p id="boardMonth" class="board"></p>
-      <div id="streaks" class="board"></div>
-      <p id="monthReview" class="review"></p>
+      <div id="boardSeg" class="segment" role="tablist" aria-label="Range">
+        <button type="button" role="tab" data-range="week" class="on" aria-selected="true">Week</button>
+        <button type="button" role="tab" data-range="month" aria-selected="false">Month</button>
+        <button type="button" role="tab" data-range="all" aria-selected="false">All time</button>
+      </div>
+      <p id="boardNote" class="boardNote"></p>
+      <p id="boardHighlight" class="boardHighlight"></p>
+      <ol id="boardList" class="boardList"></ol>
     </div>
     </div>
 
@@ -168,6 +178,17 @@
     </nav>
   </section>
 </main>
+
+<!-- First open after Christmas -->
+<div id="xmas" class="modal hidden" role="dialog" aria-modal="true" aria-label="Merry Christmas">
+  <div class="sheet xmasSheet">
+    <div class="snow" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>
+    <p class="xmasKicker">Merry Christmas</p>
+    <h2>From Aaron</h2>
+    <p class="muted">The sauna page is new. Same heater, easier to turn on, and a family board of who has been in.</p>
+    <button id="xmasOk" class="primary" type="button">Let's go</button>
+  </div>
+</div>
 
 <!-- Confirm on -->
 <div id="confirm" class="modal hidden" role="dialog" aria-modal="true">

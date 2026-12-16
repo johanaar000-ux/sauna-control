@@ -181,7 +181,9 @@ def test_hot_push_and_session_notices(monkeypatch):
         hot = [(e, b) for e, b in sent if b == "Sauna's hot"]
         assert hot, sent
         assert all(e != "https://push.example/phone" for e, _ in hot)
-        assert any(e == "https://push.example/dad" for e, _ in hot)
+        # Before Christmas the new "it's hot" notice stays with Aaron.
+        assert any(e == "https://push.example/aaron" for e, _ in hot)
+        assert all(e != "https://push.example/dad" for e, _ in hot)
 
         # 10 minutes before it turns itself off.
         sent.clear()
@@ -291,8 +293,7 @@ def test_shell_cache_and_screens_exist():
     assert "Cold plunge time" in html
     assert "turned it on" in js and "turns off about" in js
     assert "prefers-reduced-motion" in js or "prefersStill" in js
-    assert "sauna-shell-v2" in sw and "caches" in sw and "/api/" in sw
-    assert 'cache: "reload"' in sw
+    assert "sauna-shell" in sw and "caches.delete" in sw and "push" in sw
     assert "prefers-reduced-motion" in css
     assert "-webkit-appearance: none" in css and "appearance: none" in css
     assert "Brother" not in html

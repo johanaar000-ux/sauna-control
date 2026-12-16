@@ -180,6 +180,13 @@ def sanitize_session(raw, now: float | None = None) -> dict | None:
             item["start_f"] = float(raw["start_f"])
         except (TypeError, ValueError):
             pass
+    if raw.get("minutes") is not None:
+        try:
+            minutes = float(raw["minutes"])
+        except (TypeError, ValueError):
+            minutes = None
+        if minutes is not None and 0 <= minutes <= 240:
+            item["minutes"] = round(minutes, 1)
     return item
 
 
@@ -242,6 +249,15 @@ class Blob:
     async def write(self) -> None:
         """Persist doc. Caller holds self.lock."""
         self.doc["updated_at"] = time.time()
+
+    async def stamp_session_minutes(self, sid: str, minutes: float) -> None:
+        async with self.lock:
+            for item in self.doc.get("sessions") or []:
+                if isinstance(item, dict) and item.get("id") == sid:
+                    item["minutes"] = round(max(0.0, float(minutes)), 1)
+                    item["updated_at"] = time.time()
+                    break
+            await self.write()
 
     async def add_session(self, item: dict) -> None:
         async with self.lock:
