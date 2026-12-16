@@ -320,3 +320,37 @@ def test_global_lockout_alerts_admin_name(monkeypatch):
         assert any("locked for everyone after 30 wrong PINs" in b and "Android" in b for b in bodies)
         # phone lockouts happened too (each IP fails once, so none) -> only global
         assert all("locked out after 5" not in b for b in bodies)
+
+
+def test_phrase_mode_loose_compare(monkeypatch):
+    monkeypatch.setenv("SAUNA_PROMPT", 'Finish the phrase: "Grandpa always said, never trust a ___"')
+    app, _, _ = make(monkeypatch, pin="Skinny Cook")
+    with TestClient(app) as c:
+        me = c.get("/api/me").json()
+        assert me["prompt"].startswith("Finish the phrase")
+        assert "Skinny" not in str(me)
+        for ans in ("skinny cook", "  Skinny   COOK ", "SKINNY COOK"):
+            assert c.post("/api/login", json={"pin": ans}).status_code == 200, ans
+        assert c.post("/api/login", json={"pin": "fat cook"}).status_code == 401
+
+
+def test_phrase_mode_lockout_alert(monkeypatch):
+    monkeypatch.setenv("SAUNA_PROMPT", "Finish the phrase")
+    app, store, sent = _lockout_setup(monkeypatch)
+    _sub(store, "https://push.example/aaron", "Aaron")
+    with TestClient(app) as c:
+        for _ in range(5):
+            c.post("/api/login", json={"pin": "nope"}, headers=IPHONE)
+        time.sleep(0.2)
+        assert len(sent) == 1 and sent[0][0].endswith("aaron")
+        assert app.state.settings.prompt
+        assert c.post("/api/login", json={"pin": "2468"}).status_code == 429
+
+
+def test_no_prompt_keeps_pin_mode(monkeypatch):
+    monkeypatch.delenv("SAUNA_PROMPT", raising=False)
+    app, _, _ = make(monkeypatch)
+    with TestClient(app) as c:
+        assert c.get("/api/me").json()["prompt"] == ""
+        html = c.get("/").text
+        assert "eyeBtn" in html and "Enter the PIN" in html

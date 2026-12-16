@@ -66,6 +66,7 @@ class Settings:
         self.backend = _env("HARVIA_BACKEND", "auto").lower()
         self.device_id = _env("HARVIA_DEVICE_ID")
         self.pin = _env("SAUNA_PIN")
+        self.prompt = _env("SAUNA_PROMPT")  # phrase mode: SAUNA_PIN holds the answer
         self.users: dict[str, str] = {}
         raw_users = _env("SAUNA_USERS")
         if raw_users:
@@ -139,6 +140,11 @@ class PinLimiter:
 
     def ok(self, ip: str) -> None:
         self.fails.pop(ip, None)
+
+
+def normalize_answer(v: str) -> str:
+    """Phrase answers: ignore case, leading/trailing space and repeated spaces."""
+    return " ".join(str(v).split()).casefold()
 
 
 def client_ip(request: Request) -> str:
@@ -491,6 +497,7 @@ def create_app(client: Any = None, store: Any = None, settings: Settings | None 
             "vapid_public": s.vapid_public if s.push_enabled else "",
             "configured": s.configured,
             "harvia_configured": s.harvia_configured,
+            "prompt": s.prompt,
             "demo": s.mock,
         }
 
@@ -508,10 +515,15 @@ def create_app(client: Any = None, store: Any = None, settings: Settings | None 
             body = await request.json()
         except Exception:
             body = {}
-        pin = str(body.get("pin", ""))[:64]
+        pin = str(body.get("pin", ""))[:200]
         name = ""
         good = False
-        if s.users:
+        if s.prompt:
+            # Phrase mode: one shared answer, compared loosely but in constant time.
+            given = normalize_answer(pin).encode()
+            if s.pin and hmac.compare_digest(given, normalize_answer(s.pin).encode()):
+                good = True
+        elif s.users:
             for n, p in s.users.items():
                 if hmac.compare_digest(pin.encode(), p.encode()):
                     good, name = True, n

@@ -18,8 +18,13 @@
   <!-- PIN -->
   <section id="login" class="screen hidden">
     <h1>Sauna</h1>
-    <p class="muted">Enter the PIN</p>
-    <input id="pin" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="32" aria-label="PIN">
+    <p id="loginPrompt" class="muted">Enter the PIN</p>
+    <div class="pinWrap">
+      <input id="pin" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="32" aria-label="PIN">
+      <button id="eyeBtn" class="eye hidden" type="button" aria-label="Show answer" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>
+      </button>
+    </div>
     <button id="pinBtn" class="primary">Unlock</button>
     <p id="loginMsg" class="msg" role="alert"></p>
   </section>

@@ -70,3 +70,11 @@ header { width: 100%; display: flex; justify-content: space-between; align-items
 .sheet { width: 100%; max-width: 440px; background: #1c1c20; border-radius: 20px 20px 0 0; padding: 22px 20px max(22px, env(safe-area-inset-bottom)); text-align: center; }
 .sheet .row { max-width: none; margin-top: 16px; }
 .sheet .row button { flex: 1; }
+
+.pinWrap { position: relative; width: 100%; max-width: 300px; display: flex; justify-content: center; }
+.pinWrap #pin { width: 100%; }
+#loginPrompt.prompt { font-size: 18px; color: var(--text); text-align: center; line-height: 1.35; margin: 0 0 14px; max-width: 320px; }
+#pin.answer { letter-spacing: normal; text-align: left; padding-right: 48px; font-size: 19px; max-width: 300px; margin-top: 0; }
+.eye { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); background: transparent; padding: 8px; border-radius: 10px; }
+.eye svg { width: 22px; height: 22px; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; display: block; }
+.eye[aria-pressed="true"] svg { stroke: var(--text); }

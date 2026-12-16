@@ -34,6 +34,7 @@
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
     if (!me.signed_in) {
+      applyPrompt();
       show("login");
       if (me.configured === false) $("loginMsg").textContent = "Not set up yet: no PIN has been added on the server.";
       return;
@@ -43,6 +44,28 @@
   }
 
   // ---------------- login
+  function applyPrompt() {
+    if (!me.prompt) return;
+    const pin = $("pin");
+    $("loginPrompt").textContent = me.prompt;
+    $("loginPrompt").classList.add("prompt");
+    pin.removeAttribute("inputmode");
+    pin.setAttribute("autocomplete", "off");
+    pin.setAttribute("autocapitalize", "none");
+    pin.setAttribute("maxlength", "200");
+    pin.setAttribute("aria-label", "Answer");
+    pin.placeholder = "Answer";
+    pin.classList.add("answer");
+    $("eyeBtn").classList.remove("hidden");
+  }
+  $("eyeBtn").onclick = () => {
+    const pin = $("pin");
+    const showIt = pin.type === "password";
+    pin.type = showIt ? "text" : "password";
+    $("eyeBtn").setAttribute("aria-pressed", showIt ? "true" : "false");
+    $("eyeBtn").setAttribute("aria-label", showIt ? "Hide answer" : "Show answer");
+    pin.focus();
+  };
   async function doLogin() {
     $("loginMsg").textContent = "";
     const pin = $("pin").value.trim();
