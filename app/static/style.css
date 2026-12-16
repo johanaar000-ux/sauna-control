@@ -119,3 +119,87 @@ header { width: 100%; display: flex; justify-content: space-between; align-items
 .schedList li .big { white-space: nowrap; font-size: 21px; }
 .schedList li .big .lbl { font-size: 16px; }
 .schedSummary { white-space: nowrap; font-size: 16px; }
+
+.whoami { background: none; color: var(--muted); font-size: 14px; padding: 0; border-radius: 0; }
+.updating, .booting { font-size: 13px; color: var(--muted); margin: 4px 0 0; min-height: 16px; }
+.booting { text-align: center; padding-top: 28vh; }
+.byline { min-height: 18px; margin-top: 2px; color: var(--muted); font-size: 14px; }
+.heatbar { height: 3px; width: 148px; margin: 8px auto 0; background: #2a2a2f; border-radius: 99px; overflow: hidden; }
+.heatbar span { display: block; height: 100%; width: 0; background: var(--accent); border-radius: 99px; }
+.coldcard { margin-top: 10px; font-size: 15px; }
+.coldcard p { margin: 0 0 4px; }
+.quiet { background: none; color: var(--muted); padding: 4px 8px; border-radius: 8px; font-size: 14px; }
+.favs { min-height: 28px; margin-top: 4px; }
+#main.stale .power, #main.stale .wheelWrap, #main.stale .sched, #main.stale .favs, #main.stale .whoami { pointer-events: none; }
+#main.stale .power, #main.stale .wheelWrap, #main.stale .sched { opacity: .72; }
+.screen { min-height: 100dvh; }
+#main { padding-bottom: 88px; }
+#panelSauna, .panel { width: 100%; }
+.panel h2 { margin: 18px 0 8px; font-weight: 600; }
+.tabs { position: fixed; left: 50%; bottom: 0; transform: translateX(-50%); width: 100%; max-width: 440px;
+  display: flex; gap: 8px; justify-content: center; margin: 0; padding: 18px 0 max(10px, env(safe-area-inset-bottom));
+  background: linear-gradient(transparent, var(--bg) 28%); z-index: 4; }
+.tabs button { background: none; color: var(--muted); padding: 8px 14px; border-radius: 999px; font-size: 15px; }
+.tabs button.on { color: var(--text); font-weight: 600; }
+.log { list-style: none; padding: 0; margin: 8px 0 0; width: 100%; }
+.log li { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.log .who { font-weight: 600; font-size: 17px; }
+.log .sub { color: var(--muted); font-size: 14px; margin-top: 2px; }
+.board { margin: 8px 0; line-height: 1.4; }
+#streaks { white-space: pre-line; }
+.schedList .acts { display: flex; gap: 6px; flex: none; }
+.schedList .acts button { padding: 6px 10px; font-size: 14px; }
+.review { color: var(--muted); font-size: 15px; line-height: 1.45; }
+.weekChip { margin: 0 auto 8px; display: block; }
+.alert { background: rgba(255, 90, 50, .16); color: #ffc2b4; border-radius: 12px; padding: 10px 12px; margin-top: 10px; font-size: 15px; text-align: left; display: flex; gap: 10px; align-items: center; justify-content: space-between; }
+.alert button { padding: 6px 12px; font-size: 14px; flex: none; }
+.puff { position: fixed; left: 50%; bottom: 250px; width: 70px; margin-left: -35px; height: 64px; pointer-events: none; opacity: 0; z-index: 6; }
+.puff i { position: absolute; bottom: 8px; width: 16px; height: 16px; border-radius: 50%; background: rgba(255,255,255,.4); }
+.puff i:nth-child(1) { left: 6px; }
+.puff i:nth-child(2) { left: 24px; width: 22px; height: 22px; bottom: 14px; }
+.puff i:nth-child(3) { left: 46px; }
+.puff.show { animation: puffFade 1.2s ease-out; }
+@keyframes puffFade {
+  0% { opacity: 0; transform: translateY(6px); }
+  25% { opacity: .75; }
+  100% { opacity: 0; transform: translateY(-40px); }
+}
+.moment { position: fixed; inset: 0; z-index: 20; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; justify-content: center; }
+.momentCard { width: 100%; max-width: 440px; background: #1c1c20; border-radius: 20px 20px 0 0; padding: 18px 18px max(18px, env(safe-area-inset-bottom)); text-align: center; }
+.momentText { margin: 4px 0 8px; font-size: 22px; font-weight: 600; }
+.scene { width: 220px; height: 150px; }
+.moment .steam { opacity: .85; }
+.moment.play .arm { transform-origin: 54px 86px; animation: swing .7s ease-in-out; }
+.moment.play .drops circle { animation: drop .9s ease-in .2s both; }
+.moment.play .steam { animation: rise 1.35s ease-out .4s both; }
+.moment.play .jumper { animation: dive 1s ease-in both; }
+.moment.play .splash { animation: splash .7s ease-out .65s both; }
+@keyframes swing {
+  0% { transform: rotate(18deg); }
+  45% { transform: rotate(-26deg); }
+  100% { transform: rotate(-6deg); }
+}
+@keyframes drop {
+  0% { opacity: 0; transform: translate(0,-8px); }
+  25% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-6px, 26px); }
+}
+@keyframes rise {
+  0% { opacity: 0; transform: translateY(10px) scale(.7); }
+  35% { opacity: .95; }
+  100% { opacity: 0; transform: translateY(-26px) scale(1.25); }
+}
+@keyframes dive {
+  0% { transform: translateY(-8px); }
+  70% { transform: translateY(36px); }
+  100% { transform: translateY(28px); }
+}
+@keyframes splash {
+  0% { opacity: 0; transform: translateY(6px) scale(.6); }
+  40% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-10px) scale(1.2); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .moment.play .arm, .moment.play .drops circle, .moment.play .steam,
+  .moment.play .jumper, .moment.play .splash, .puff.show { animation: none !important; }
+}

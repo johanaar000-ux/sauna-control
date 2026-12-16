@@ -9,11 +9,13 @@
 <meta name="apple-mobile-web-app-title" content="Sauna">
 <title>Sauna</title>
 <link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icon-192.png">
 <link rel="apple-touch-icon" href="/static/icon-180.png">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <main id="app">
+  <p id="booting" class="booting muted">Updating...</p>
 
   <!-- PIN -->
   <section id="login" class="screen hidden">
@@ -42,76 +44,113 @@
   <!-- Main -->
   <section id="main" class="screen hidden">
     <header>
-      <span id="whoami" class="muted small"></span>
+      <button id="whoami" class="whoami" type="button"></button>
       <span id="demoTag" class="tag hidden">DEMO</span>
     </header>
+    <p id="updating" class="updating hidden">Updating...</p>
 
-    <div class="status">
-      <div id="pill" class="pill off">Off</div>
-      <div class="current"><span id="curTemp">--</span><span class="deg">°F</span></div>
-      <div class="muted small">Current</div>
-      <div id="ready" class="ready"></div>
-    </div>
-
-    <div class="target">
-      <div class="muted small">Target</div>
-      <div class="wheelWrap">
-        <div class="wheelBand"></div>
-        <div id="wheel" class="wheel" role="listbox" aria-label="Target temperature"></div>
-        <div class="fade top"></div>
-        <div class="fade bottom"></div>
-      </div>
-    </div>
-
-    <button id="power" class="power off" aria-pressed="false">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8" /><path d="M6.3 6.3a8 8 0 1 0 11.4 0" /></svg>
-      <span id="powerLabel">Turn on</span>
-    </button>
-
-    <p id="msg" class="msg" role="status"></p>
-
-    <section id="sched" class="sched">
-      <div class="schedHead">
-        <span>Schedule</span>
-        <button id="schedAddBtn" class="secondary small-btn" type="button">+ Add</button>
-      </div>
-      <div id="schedForm" class="schedForm hidden">
-        <div class="bigLabel">Hot by</div>
-        <div id="schedBig" class="schedBig" aria-live="polite"></div>
-        <div id="schedDays" class="chips" role="radiogroup" aria-label="Day">
-          <button type="button" class="chip" data-day="0">Today</button>
-          <button type="button" class="chip" data-day="1">Tomorrow</button>
-          <label class="chip" id="schedDateChip"><span id="schedDateLabel">Pick date</span>
-            <input id="schedDate" type="date" aria-label="Pick a date"></label>
+    <div id="panelSauna">
+      <div class="status">
+        <div id="pill" class="pill off">Off</div>
+        <div class="current"><span id="curTemp">--</span><span class="deg">°F</span></div>
+        <div class="muted small">Current</div>
+        <div id="ready" class="ready"></div>
+        <div id="byline" class="byline"></div>
+        <div id="heatBar" class="heatbar hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="Heat-up"><span id="heatFill"></span></div>
+        <div id="coldCard" class="coldcard hidden">
+          <p>Session over. Cold plunge time?</p>
+          <button id="coldOpen" class="quiet" type="button">Take a look</button>
+          <button id="coldDismiss" class="quiet" type="button">Not now</button>
         </div>
-        <div class="timeWheels" aria-label="Time">
+      </div>
+
+      <div class="target">
+        <div class="muted small">Target</div>
+        <div class="wheelWrap">
           <div class="wheelBand"></div>
-          <div id="twHour" class="wheel tw" role="listbox" aria-label="Hour"></div>
-          <div class="twColon">:</div>
-          <div id="twMin" class="wheel tw" role="listbox" aria-label="Minute"></div>
-          <div id="twAp" class="wheel tw" role="listbox" aria-label="AM or PM"></div>
+          <div id="wheel" class="wheel" role="listbox" aria-label="Target temperature"></div>
           <div class="fade top"></div>
           <div class="fade bottom"></div>
         </div>
-        <div class="schedTargetRow">
-          <span class="muted">Target</span>
-          <select id="schedTemp"></select>
+        <div class="favs">
+          <button id="favUse" class="quiet hidden" type="button"></button>
+          <button id="favSave" class="quiet" type="button">Save usual</button>
         </div>
-        <p id="schedSummary" class="schedSummary"></p>
-        <div class="row">
-          <button id="schedCancelBtn" class="secondary" type="button">Cancel</button>
-          <button id="schedSaveBtn" class="primary" type="button">Save</button>
-        </div>
-        <p id="schedMsg" class="msg" role="alert"></p>
       </div>
-      <ul id="schedList" class="schedList"></ul>
-      <p id="schedNote" class="small muted"></p>
-    </section>
 
-    <div id="pushBox" class="push hidden">
-      <p id="pushText"></p>
-      <button id="pushBtn" class="secondary small-btn">Turn on notifications</button>
+      <button id="power" class="power off" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8" /><path d="M6.3 6.3a8 8 0 1 0 11.4 0" /></svg>
+        <span id="powerLabel">Turn on</span>
+      </button>
+      <div id="puff" class="puff" aria-hidden="true"><i></i><i></i><i></i></div>
+
+      <p id="msg" class="msg" role="status"></p>
+
+      <section id="sched" class="sched">
+        <div class="schedHead">
+          <span>Schedule</span>
+          <button id="schedAddBtn" class="secondary small-btn" type="button">+ Add</button>
+        </div>
+        <div id="schedAlerts"></div>
+        <div id="schedForm" class="schedForm hidden">
+          <div class="bigLabel">Hot by</div>
+          <div id="schedBig" class="schedBig" aria-live="polite"></div>
+          <div id="schedDays" class="chips" role="radiogroup" aria-label="Day">
+            <button type="button" class="chip" data-day="0">Today</button>
+            <button type="button" class="chip" data-day="1">Tomorrow</button>
+            <label class="chip" id="schedDateChip"><span id="schedDateLabel">Pick date</span>
+              <input id="schedDate" type="date" aria-label="Pick a date"></label>
+          </div>
+          <button id="schedWeekly" class="chip weekChip" type="button" aria-pressed="false">Every week</button>
+          <div class="timeWheels" aria-label="Time">
+            <div class="wheelBand"></div>
+            <div id="twHour" class="wheel tw" role="listbox" aria-label="Hour"></div>
+            <div class="twColon">:</div>
+            <div id="twMin" class="wheel tw" role="listbox" aria-label="Minute"></div>
+            <div id="twAp" class="wheel tw" role="listbox" aria-label="AM or PM"></div>
+            <div class="fade top"></div>
+            <div class="fade bottom"></div>
+          </div>
+          <div class="schedTargetRow">
+            <span class="muted">Target</span>
+            <select id="schedTemp"></select>
+          </div>
+          <p id="schedSummary" class="schedSummary"></p>
+          <div class="row">
+            <button id="schedCancelBtn" class="secondary" type="button">Cancel</button>
+            <button id="schedSaveBtn" class="primary" type="button">Save</button>
+          </div>
+          <p id="schedMsg" class="msg" role="alert"></p>
+        </div>
+        <ul id="schedList" class="schedList"></ul>
+        <p id="schedNote" class="small muted"></p>
+      </section>
+
+      <div id="pushBox" class="push hidden">
+        <p id="pushText"></p>
+        <button id="pushBtn" class="secondary small-btn">Turn on notifications</button>
+      </div>
     </div>
+
+    <div id="panelWho" class="panel hidden">
+      <h2>Who turned it on</h2>
+      <ul id="sessionList" class="log"></ul>
+      <p id="sessionEmpty" class="muted hidden">No one has turned it on yet.</p>
+    </div>
+
+    <div id="panelFamily" class="panel hidden">
+      <h2>Family</h2>
+      <p id="boardWeek" class="board"></p>
+      <p id="boardMonth" class="board"></p>
+      <div id="streaks" class="board"></div>
+      <p id="monthReview" class="review"></p>
+    </div>
+
+    <nav class="tabs" aria-label="Sections">
+      <button type="button" data-tab="sauna" class="on">Sauna</button>
+      <button type="button" data-tab="who">Who</button>
+      <button type="button" data-tab="family">Family</button>
+    </nav>
   </section>
 </main>
 
@@ -124,6 +163,73 @@
       <button id="cancelOn" class="secondary">Cancel</button>
       <button id="yesOn" class="primary">Turn on</button>
     </div>
+  </div>
+</div>
+
+<!-- Switch who is using this phone -->
+<div id="switchWho" class="modal hidden" role="dialog" aria-modal="true" aria-label="Who is using this phone">
+  <div class="sheet">
+    <h2>Who's using this phone?</h2>
+    <div id="switchList" class="stack"></div>
+    <div class="row">
+      <input id="switchOther" type="text" maxlength="30" placeholder="Other name">
+      <button id="switchOtherBtn" class="secondary" type="button">OK</button>
+    </div>
+  </div>
+</div>
+
+<!-- It's hot: one short throw of water. Not shown on login or while loading. -->
+<div id="hotMoment" class="moment hidden" role="status">
+  <div class="momentCard">
+    <svg class="scene" viewBox="0 0 220 150" aria-hidden="true">
+      <g class="person">
+        <circle cx="46" cy="62" r="12" fill="#f3c7a4"/>
+        <path d="M34 78 h24 l6 34 h-36 z" fill="#f4f4f5"/>
+        <path class="arm" d="M54 86 C74 74 92 66 104 80" fill="none" stroke="#f3c7a4" stroke-width="5" stroke-linecap="round"/>
+        <path class="ladle" d="M102 78 l12 -10" stroke="#dedee4" stroke-width="3" stroke-linecap="round"/>
+        <path class="ladle" d="M110 66 q10 1 7 12" fill="none" stroke="#dedee4" stroke-width="2.5"/>
+      </g>
+      <g class="stove">
+        <rect x="112" y="98" width="80" height="34" rx="8" fill="#6b5e56"/>
+        <circle cx="132" cy="110" r="7" fill="#a8988c"/>
+        <circle cx="152" cy="114" r="8" fill="#8d7d72"/>
+        <circle cx="170" cy="108" r="6" fill="#c4b2a4"/>
+      </g>
+      <g class="drops" fill="#b9e2ff">
+        <circle cx="124" cy="78" r="3"/>
+        <circle cx="136" cy="68" r="2.5"/>
+        <circle cx="118" cy="64" r="2"/>
+      </g>
+      <g class="steam" fill="none" stroke="rgba(255,255,255,.8)" stroke-width="3" stroke-linecap="round">
+        <path d="M136 96 q8 -14 0 -26"/>
+        <path d="M154 94 q10 -16 0 -30"/>
+        <path d="M172 96 q7 -12 0 -22"/>
+      </g>
+    </svg>
+    <p class="momentText">It's hot!</p>
+  </div>
+</div>
+
+<div id="coldMoment" class="moment hidden" role="dialog" aria-modal="true" aria-label="Cold plunge">
+  <div class="momentCard coldCard">
+    <svg class="scene" viewBox="0 0 220 150" aria-hidden="true">
+      <ellipse cx="110" cy="118" rx="78" ry="18" fill="#1d4e89"/>
+      <ellipse cx="110" cy="114" rx="70" ry="10" fill="#2f6fad"/>
+      <g class="jumper">
+        <circle cx="110" cy="48" r="10" fill="#f3c7a4"/>
+        <path d="M100 60 h20 l4 22 h-28 z" fill="#d7ecff"/>
+        <path d="M102 78 l-10 16" stroke="#f3c7a4" stroke-width="4" stroke-linecap="round"/>
+        <path d="M118 78 l10 16" stroke="#f3c7a4" stroke-width="4" stroke-linecap="round"/>
+      </g>
+      <g class="splash" fill="#d7f2ff">
+        <circle cx="86" cy="104" r="3"/>
+        <circle cx="134" cy="100" r="3.5"/>
+        <circle cx="110" cy="92" r="2.5"/>
+        <circle cx="148" cy="108" r="2"/>
+      </g>
+    </svg>
+    <p class="momentText">Cold plunge time</p>
+    <button id="coldClose" class="secondary small-btn" type="button">Close</button>
   </div>
 </div>
 

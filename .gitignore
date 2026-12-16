@@ -8,3 +8,4 @@ tools/*.png
 .env
 tools/dbg*.js
 .vercel/
+data/

@@ -41,14 +41,16 @@ Temperatures in both clouds are whole °C; the page converts to °F.
 | HARVIA_USER / HARVIA_PASS | MyHarvia login. Aaron enters these in Render himself. |
 | SAUNA_PIN | Shared PIN for the page. |
 | SAUNA_USERS | Optional JSON of per-person PINs, e.g. {"Aaron":"...","Dad":"...","Brother":"..."}. The PIN then identifies the person. |
-| SAUNA_NAMES | Names for the "Who are you?" pick (default Aaron,Dad,Brother). |
+| SAUNA_NAMES | Names for the "Who are you?" pick (default Aaron,Dad). Brother is never offered. |
 | HARVIA_BACKEND | auto (default), xenio, fenix |
 | HARVIA_DEVICE_ID | Only if the account has more than one sauna. |
 | SAUNA_SESSION_MINUTES | Default 60. |
 | SAUNA_MIN_TEMP_F / SAUNA_MAX_TEMP_F | Wheel limits, default 104 / 230. Lower the max if the panel's own max is lower. |
 | SAUNA_TZ | Time zone used in notification text (default America/Los_Angeles). |
 | VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT | Web Push keys. Push is off if missing. |
-| SUPABASE_URL / SUPABASE_SERVICE_KEY / SUPABASE_TABLE | Optional storage for push subscriptions. |
+| SUPABASE_URL / SUPABASE_SERVICE_KEY | Optional. One Supabase project (not Piper) keeps schedules, push subscriptions, turn-on history, and heat-up memory across sleep. |
+| SUPABASE_STATE_TABLE | Optional table name, default `sauna_state`. |
+| SAUNA_DATA_DIR | Optional folder for the local JSON notebook. Default `data/` when not running tests. |
 | SAUNA_MOCK=1 | Demo mode with a fake sauna; never contacts Harvia. |
 
 ## Run locally (demo)
@@ -61,23 +63,31 @@ Temperatures in both clouds are whole °C; the page converts to °F.
     python tools/make_vapid.py
 Prints VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY. Put them in Render env vars only.
 
-## Keeping notification subscriptions on Render free
-Render's free plan has no persistent disk and restarts/sleeps the service, so
-subscriptions kept in memory are lost on each restart (people would just have to
-tap "Turn on notifications" again). Simple fix: store them in one small table in a
-Supabase project that is NOT the Piper one (or a new free Supabase project):
+## Remembering schedules, history, and notifications
+Render's free plan wipes the disk whenever the service sleeps. Two ways the
+page still keeps schedules, who turned the sauna on, favorites, heat-up memory,
+and push subscriptions:
 
-    create table sauna_push_subscriptions (
-      endpoint text primary key,
-      sub jsonb not null,
-      name text,
-      device_id text,
+1. **No new account.** The server writes `data/sauna-state.json` while it is
+   awake. Each phone also keeps a copy. When the server wakes up empty, the
+   first phone to open the page sends that copy back, so schedules and history
+   return. Push subscriptions are saved again when that phone opens the page.
+   A schedule can only start after a phone has opened the page (or a tick)
+   since the last sleep. If the server wakes from a cron tick before any phone
+   opens, it does not yet have the schedules.
+
+2. **Optional Supabase** (any project except Piper) remembers even if no phone
+   opens after a restart. Create one table, then set `SUPABASE_URL` and
+   `SUPABASE_SERVICE_KEY` on Render:
+
+    create table sauna_state (
+      id text primary key,
+      doc jsonb not null,
       updated_at timestamptz default now()
     );
-    alter table sauna_push_subscriptions enable row level security;
+    alter table sauna_state enable row level security;
 
-Then set SUPABASE_URL and SUPABASE_SERVICE_KEY on Render. Nothing else is stored
-server-side: names live in each phone's signed cookie.
+The service role key bypasses row level security. Do not use the Piper project.
 
 ## Safety
 Remote starting a sauna heater is only allowed when the heater has its safety
