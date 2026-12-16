@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content, user-scalable=no">
 <meta name="theme-color" content="#0b0b0d">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -44,12 +44,15 @@
   <!-- Main -->
   <section id="main" class="screen hidden">
     <header>
-      <button id="whoami" class="whoami" type="button"></button>
-      <span id="demoTag" class="tag hidden">DEMO</span>
+      <div class="navRow">
+        <button id="whoami" class="whoami" type="button"></button>
+        <span id="demoTag" class="tag hidden">DEMO</span>
+      </div>
+      <p id="updating" class="updating hidden">Updating...</p>
     </header>
-    <p id="updating" class="updating hidden">Updating...</p>
 
-    <div id="panelSauna">
+    <div class="scroll" id="scroll">
+    <div id="panelSauna" role="tabpanel" aria-label="Sauna">
       <div class="status">
         <div id="pill" class="pill off">Off</div>
         <div class="current"><span id="curTemp">--</span><span class="deg">°F</span></div>
@@ -78,11 +81,13 @@
         </div>
       </div>
 
-      <button id="power" class="power off" aria-pressed="false">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8" /><path d="M6.3 6.3a8 8 0 1 0 11.4 0" /></svg>
-        <span id="powerLabel">Turn on</span>
-      </button>
-      <div id="puff" class="puff" aria-hidden="true"><i></i><i></i><i></i></div>
+      <div class="powerWrap">
+        <button id="power" class="power off" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8" /><path d="M6.3 6.3a8 8 0 1 0 11.4 0" /></svg>
+          <span id="powerLabel">Turn on</span>
+        </button>
+        <div id="puff" class="puff" aria-hidden="true"><i></i><i></i><i></i></div>
+      </div>
 
       <p id="msg" class="msg" role="status"></p>
 
@@ -132,24 +137,34 @@
       </div>
     </div>
 
-    <div id="panelWho" class="panel hidden">
+    <div id="panelWho" class="panel hidden" role="tabpanel" aria-label="Who turned it on">
       <h2>Who turned it on</h2>
       <ul id="sessionList" class="log"></ul>
       <p id="sessionEmpty" class="muted hidden">No one has turned it on yet.</p>
     </div>
 
-    <div id="panelFamily" class="panel hidden">
+    <div id="panelFamily" class="panel hidden" role="tabpanel" aria-label="Family">
       <h2>Family</h2>
       <p id="boardWeek" class="board"></p>
       <p id="boardMonth" class="board"></p>
       <div id="streaks" class="board"></div>
       <p id="monthReview" class="review"></p>
     </div>
+    </div>
 
-    <nav class="tabs" aria-label="Sections">
-      <button type="button" data-tab="sauna" class="on">Sauna</button>
-      <button type="button" data-tab="who">Who</button>
-      <button type="button" data-tab="family">Family</button>
+    <nav class="tabs" role="tablist" aria-label="Sections">
+      <button type="button" role="tab" data-tab="sauna" class="on" aria-selected="true">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3c2.6 2.4 4.2 4.6 4.2 7.6 0 3.2-2.1 5.4-4.7 5.4S6.8 13.8 6.8 10.6c0-1.6.6-3 1.5-4.2.3 1.5 1.2 2.4 2.3 2.8C10 7.4 10.4 5.4 12 3z"/></svg>
+        <span>Sauna</span>
+      </button>
+      <button type="button" role="tab" data-tab="who" aria-selected="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="8" r="3.1"/><path d="M5.6 19.2c1-3 3.2-4.6 6.4-4.6s5.4 1.6 6.4 4.6"/></svg>
+        <span>Who</span>
+      </button>
+      <button type="button" role="tab" data-tab="family" aria-selected="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="9" cy="8.2" r="2.5"/><path d="M3.8 18.6c.8-2.5 2.4-3.8 5-3.8 1.3 0 2.4.4 3.3 1.1"/><circle cx="16.3" cy="9.2" r="2"/><path d="M13.4 18.8c.5-2 1.8-3.2 3.6-3.2 1.6 0 2.9.9 3.6 2.4"/></svg>
+        <span>Family</span>
+      </button>
     </nav>
   </section>
 </main>

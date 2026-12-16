@@ -291,6 +291,8 @@ def test_shell_cache_and_screens_exist():
     assert "Cold plunge time" in html
     assert "turned it on" in js and "turns off about" in js
     assert "prefers-reduced-motion" in js or "prefersStill" in js
-    assert "sauna-shell" in sw and "caches" in sw and "/api/" in sw
+    assert "sauna-shell-v2" in sw and "caches" in sw and "/api/" in sw
+    assert 'cache: "reload"' in sw
     assert "prefers-reduced-motion" in css
+    assert "-webkit-appearance: none" in css and "appearance: none" in css
     assert "Brother" not in html
