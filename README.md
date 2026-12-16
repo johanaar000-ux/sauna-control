@@ -1,0 +1,85 @@
+# Sauna control (shared web page)
+
+A small, phone-first web page so Aaron, his dad and his brother can each turn the
+sauna on/off and set the target temperature, without sharing the MyHarvia app.
+The server signs in to Harvia's cloud with Aaron's MyHarvia account, so no old
+phone or relay is needed.
+
+## What the page shows
+- PIN screen, then a one-time "Who are you?" pick (Aaron / Dad / Brother / other), remembered on that phone.
+- Status pill (Off / Heating / Hot), big current temperature in °F.
+- "Hot by h:mm" while heating (session start + 60 min), "Hot now" once current >= target, hidden when off.
+- Target temperature on a vertical snapping scroll wheel (like the iPhone alarm picker), in °F.
+- One big On/Off button. Turning on asks for confirmation first.
+- Optional notifications: when someone turns it on, the other phones get e.g. "Dad is taking steam at 8:00 PM".
+
+## How it talks to Harvia
+Two unofficial cloud APIs exist; HARVIA_BACKEND=auto tries the classic one first, then MyHarvia 2.
+
+Classic MyHarvia / "MyHarvia for Xenio" (Xenio WiFi panels):
+1. GET https://prod.myharvia-cloud.net/{users,device,data}/endpoint -> Cognito pool/client ids and AppSync URLs.
+2. AWS Cognito SRP sign-in (eu-west-1) with the MyHarvia email + password -> id token.
+3. GraphQL POST with header `authorization: <id token>`:
+   - list: `query { getDeviceTree }`
+   - state: `getDeviceState(deviceId)` -> reported JSON (active, targetTemp, onTime, statusCodes...)
+   - telemetry: `getLatestData(deviceId)` -> JSON (temperature, remainingTime, heatOn...)
+   - change: `requestStateChange(deviceId, state: "{\"active\":1|0}")` or `{"targetTemp": <C>}`
+
+MyHarvia 2 (Fenix panels, harvia.io):
+1. GET https://api.harvia.io/endpoints
+2. POST {generics}/auth/token {username, password} -> idToken; refresh via /auth/refresh
+3. GET {device}/devices, GET {device}/devices/state?deviceId=..&subId=C1,
+   GET {data}/data/latest-data?deviceId=..&cabinId=C1
+4. POST {device}/devices/command {"command":{"type":"SAUNA","state":"on"|"off"}}
+   PATCH {device}/devices/target {"temperature": <C>}
+
+Temperatures in both clouds are whole °C; the page converts to °F.
+
+## Environment variables
+| Var | Purpose |
+|---|---|
+| HARVIA_USER / HARVIA_PASS | MyHarvia login. Aaron enters these in Render himself. |
+| SAUNA_PIN | Shared PIN for the page. |
+| SAUNA_USERS | Optional JSON of per-person PINs, e.g. {"Aaron":"...","Dad":"...","Brother":"..."}. The PIN then identifies the person. |
+| SAUNA_NAMES | Names for the "Who are you?" pick (default Aaron,Dad,Brother). |
+| HARVIA_BACKEND | auto (default), xenio, fenix |
+| HARVIA_DEVICE_ID | Only if the account has more than one sauna. |
+| SAUNA_SESSION_MINUTES | Default 60. |
+| SAUNA_MIN_TEMP_F / SAUNA_MAX_TEMP_F | Wheel limits, default 104 / 230. Lower the max if the panel's own max is lower. |
+| SAUNA_TZ | Time zone used in notification text (default America/Los_Angeles). |
+| VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / VAPID_SUBJECT | Web Push keys. Push is off if missing. |
+| SUPABASE_URL / SUPABASE_SERVICE_KEY / SUPABASE_TABLE | Optional storage for push subscriptions. |
+| SAUNA_MOCK=1 | Demo mode with a fake sauna; never contacts Harvia. |
+
+## Run locally (demo)
+    python -m venv .venv && . .venv/bin/activate
+    pip install -r requirements.txt
+    SAUNA_MOCK=1 SAUNA_PIN=2468 uvicorn app.main:app --port 8765
+    pytest -q
+
+## Make notification keys
+    python tools/make_vapid.py
+Prints VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY. Put them in Render env vars only.
+
+## Keeping notification subscriptions on Render free
+Render's free plan has no persistent disk and restarts/sleeps the service, so
+subscriptions kept in memory are lost on each restart (people would just have to
+tap "Turn on notifications" again). Simple fix: store them in one small table in a
+Supabase project that is NOT the Piper one (or a new free Supabase project):
+
+    create table sauna_push_subscriptions (
+      endpoint text primary key,
+      sub jsonb not null,
+      name text,
+      device_id text,
+      updated_at timestamptz default now()
+    );
+    alter table sauna_push_subscriptions enable row level security;
+
+Then set SUPABASE_URL and SUPABASE_SERVICE_KEY on Render. Nothing else is stored
+server-side: names live in each phone's signed cookie.
+
+## Safety
+Remote starting a sauna heater is only allowed when the heater has its safety
+device (door sensor / safety switch). The heater refuses to start if that circuit
+is open. Check the room is clear before turning it on from anywhere.

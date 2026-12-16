@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0b0b0d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Sauna">
+<title>Sauna</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icon-180.png">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<main id="app">
+
+  <!-- PIN -->
+  <section id="login" class="screen hidden">
+    <h1>Sauna</h1>
+    <p class="muted">Enter the PIN</p>
+    <input id="pin" type="password" inputmode="numeric" autocomplete="one-time-code" maxlength="32" aria-label="PIN">
+    <button id="pinBtn" class="primary">Unlock</button>
+    <p id="loginMsg" class="msg" role="alert"></p>
+  </section>
+
+  <!-- Who are you -->
+  <section id="who" class="screen hidden">
+    <h1>Who are you?</h1>
+    <div id="whoList" class="stack"></div>
+    <div class="row">
+      <input id="whoOther" type="text" maxlength="30" placeholder="Other name">
+      <button id="whoOtherBtn" class="secondary">OK</button>
+    </div>
+  </section>
+
+  <!-- Main -->
+  <section id="main" class="screen hidden">
+    <header>
+      <span id="whoami" class="muted small"></span>
+      <span id="demoTag" class="tag hidden">DEMO</span>
+    </header>
+
+    <div class="status">
+      <div id="pill" class="pill off">Off</div>
+      <div class="current"><span id="curTemp">--</span><span class="deg">°F</span></div>
+      <div class="muted small">Current</div>
+      <div id="ready" class="ready"></div>
+    </div>
+
+    <div class="target">
+      <div class="muted small">Target</div>
+      <div class="wheelWrap">
+        <div class="wheelBand"></div>
+        <div id="wheel" class="wheel" role="listbox" aria-label="Target temperature"></div>
+        <div class="fade top"></div>
+        <div class="fade bottom"></div>
+      </div>
+    </div>
+
+    <button id="power" class="power off" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8" /><path d="M6.3 6.3a8 8 0 1 0 11.4 0" /></svg>
+      <span id="powerLabel">Turn on</span>
+    </button>
+
+    <p id="msg" class="msg" role="status"></p>
+
+    <div id="pushBox" class="push hidden">
+      <p id="pushText"></p>
+      <button id="pushBtn" class="secondary small-btn">Turn on notifications</button>
+    </div>
+  </section>
+</main>
+
+<!-- Confirm on -->
+<div id="confirm" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="sheet">
+    <h2>Turn the sauna on?</h2>
+    <p id="confirmText" class="muted"></p>
+    <div class="row">
+      <button id="cancelOn" class="secondary">Cancel</button>
+      <button id="yesOn" class="primary">Turn on</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,34 @@
+# Render Blueprint for the Sauna page (free web service). Not deployed yet.
+services:
+  - type: web
+    name: sauna-control
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.5"
+      - key: HARVIA_USER
+        sync: false        # Aaron pastes his MyHarvia email in the Render dashboard
+      - key: HARVIA_PASS
+        sync: false        # Aaron pastes his MyHarvia password in the Render dashboard
+      - key: SAUNA_PIN
+        sync: false        # shared PIN for the page
+      - key: HARVIA_BACKEND
+        value: auto        # auto | xenio (classic MyHarvia) | fenix (MyHarvia 2)
+      - key: SAUNA_SESSION_MINUTES
+        value: "60"
+      - key: SAUNA_TZ
+        value: America/Los_Angeles
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        value: mailto:admin@example.com
+      - key: SUPABASE_URL
+        sync: false        # optional, keeps notification subscriptions across restarts
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
