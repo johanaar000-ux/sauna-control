@@ -70,6 +70,27 @@
 
     <p id="msg" class="msg" role="status"></p>
 
+    <section id="sched" class="sched">
+      <div class="schedHead">
+        <span>Schedule</span>
+        <button id="schedAddBtn" class="secondary small-btn" type="button">+ Add</button>
+      </div>
+      <div id="schedForm" class="schedForm hidden">
+        <label class="small muted" for="schedTime">Hot by</label>
+        <input id="schedTime" type="datetime-local">
+        <label class="small muted" for="schedTemp">Target</label>
+        <select id="schedTemp"></select>
+        <p class="small muted" id="schedHint"></p>
+        <div class="row">
+          <button id="schedCancelBtn" class="secondary" type="button">Cancel</button>
+          <button id="schedSaveBtn" class="primary" type="button">Save</button>
+        </div>
+        <p id="schedMsg" class="msg" role="alert"></p>
+      </div>
+      <ul id="schedList" class="schedList"></ul>
+      <p id="schedNote" class="small muted"></p>
+    </section>
+
     <div id="pushBox" class="push hidden">
       <p id="pushText"></p>
       <button id="pushBtn" class="secondary small-btn">Turn on notifications</button>

@@ -78,3 +78,18 @@ header { width: 100%; display: flex; justify-content: space-between; align-items
 .eye { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); background: transparent; padding: 8px; border-radius: 10px; }
 .eye svg { width: 22px; height: 22px; fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; display: block; }
 .eye[aria-pressed="true"] svg { stroke: var(--text); }
+
+.sched { width: 100%; margin-top: 22px; background: var(--card); border-radius: 16px; padding: 12px 14px; }
+.schedHead { display: flex; justify-content: space-between; align-items: center; font-size: 17px; font-weight: 500; }
+.schedForm { display: grid; grid-template-columns: auto 1fr; gap: 10px 12px; align-items: center; margin-top: 12px; text-align: left; }
+.schedForm input, .schedForm select { font-size: 17px; padding: 10px; text-align: left; color-scheme: dark; }
+.schedForm select { border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 100%; }
+.schedForm p, .schedForm .row, .schedForm .msg { grid-column: 1 / -1; margin: 0; }
+.schedForm .row { max-width: none; }
+.schedForm .row button { flex: 1; }
+.schedList { list-style: none; padding: 0; margin: 8px 0 0; }
+.schedList li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 16px; }
+.schedList li .sub { display: block; font-size: 13px; color: var(--muted); }
+.schedList button { padding: 6px 12px; font-size: 14px; }
+#schedNote { margin: 6px 0 0; text-align: center; }
+#schedNote:empty { display: none; }

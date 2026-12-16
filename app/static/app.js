@@ -39,7 +39,13 @@
       if (me.configured === false) $("loginMsg").textContent = "Not set up yet: no PIN has been added on the server.";
       return;
     }
-    if (!me.name && !me.per_person_pins) { buildWho(); show("who"); return; }
+    if (!me.name && !me.per_person_pins) {
+      let saved = "";
+      try { saved = localStorage.getItem("saunaName") || ""; } catch (e) {}
+      if (saved) { await pickName(saved); if (me.name) return; }
+      buildWho(); show("who"); return;
+    }
+    if (me.name) { try { localStorage.setItem("saunaName", me.name); } catch (e) {} }
     enterMain();
   }
 
@@ -91,7 +97,7 @@
   }
   async function pickName(name) {
     const r = await api("/api/name", { method: "POST", headers: H, body: JSON.stringify({ name }) });
-    if (r.ok) { me.name = r.data.name; enterMain(); }
+    if (r.ok) { me.name = r.data.name; try { localStorage.setItem("saunaName", me.name); } catch (e) {} enterMain(); }
   }
   $("whoOtherBtn").onclick = () => { const v = $("whoOther").value.trim(); if (v) pickName(v); };
 
@@ -101,6 +107,7 @@
     $("whoami").textContent = me.name || "";
     $("demoTag").classList.toggle("hidden", !me.demo);
     refresh();
+    loadSchedules();
     setupPush();
   }
 
@@ -218,6 +225,93 @@
     if (r.ok) { status = r.data; render(); }
     else { msg(r.data.error || r.data.detail || "Couldn't change the temperature."); refresh(); }
   }
+
+
+  // ---------------- schedule
+  let schedules = null;
+  const pad = (n) => String(n).padStart(2, "0");
+  function localInputValue(d) {
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  }
+  function dayTime(epoch) {
+    const d = new Date(epoch * 1000);
+    const today = new Date(); const tomorrow = new Date(Date.now() + 864e5);
+    const same = (a, b) => a.toDateString() === b.toDateString();
+    const day = same(d, today) ? "" : same(d, tomorrow) ? "Tomorrow " : d.toLocaleDateString([], { weekday: "short" }) + " ";
+    return day + fmtTime(epoch);
+  }
+  function fillSchedTemps() {
+    const sel = $("schedTemp");
+    if (!wheelValues.length || sel.options.length === wheelValues.length) return;
+    const cur = (status && status.target_f) || 171;
+    sel.innerHTML = "";
+    wheelValues.forEach((v) => {
+      const o = document.createElement("option");
+      o.value = v; o.textContent = v + "°F";
+      sel.appendChild(o);
+    });
+    let best = wheelValues[0];
+    wheelValues.forEach((v) => { if (Math.abs(v - cur) < Math.abs(best - cur)) best = v; });
+    sel.value = best;
+  }
+  async function loadSchedules() {
+    const r = await api("/api/schedules");
+    if (r.ok) { schedules = r.data; renderSchedules(); }
+  }
+  function renderSchedules() {
+    if (!schedules) return;
+    const ul = $("schedList");
+    ul.innerHTML = "";
+    for (const x of schedules.upcoming) {
+      const li = document.createElement("li");
+      const left = document.createElement("div");
+      left.innerHTML = "Hot by <b></b><span class=\"sub\"></span>";
+      left.querySelector("b").textContent = dayTime(x.ready_at);
+      left.querySelector(".sub").textContent = x.target_f + "°F · starts about " + fmtTime(x.start_at) + (x.by ? " · " + x.by : "");
+      const b = document.createElement("button");
+      b.className = "secondary"; b.type = "button"; b.textContent = "Cancel";
+      b.onclick = async () => {
+        b.disabled = true;
+        await api("/api/schedules/" + x.id + "/cancel", { method: "POST", headers: H });
+        loadSchedules();
+      };
+      li.append(left, b);
+      ul.appendChild(li);
+    }
+    for (const x of schedules.recent || []) {
+      if (x.status === "started" || x.status === "cancelled") continue;
+      const li = document.createElement("li");
+      li.className = "muted";
+      li.textContent = dayTime(x.ready_at) + ": " + (x.note || x.status);
+      ul.appendChild(li);
+    }
+    $("schedNote").textContent = schedules.storage === "memory" && schedules.upcoming.length
+      ? "" : "";
+  }
+  $("schedAddBtn").onclick = () => {
+    fillSchedTemps();
+    const d = new Date(Date.now() + 2 * 3600e3);
+    d.setMinutes(Math.ceil(d.getMinutes() / 5) * 5, 0, 0);
+    $("schedTime").value = localInputValue(d);
+    $("schedTime").min = localInputValue(new Date(Date.now() + 10 * 60e3));
+    $("schedMsg").textContent = "";
+    $("schedHint").textContent = "The sauna turns on early so it's hot by this time.";
+    $("schedForm").classList.remove("hidden");
+  };
+  $("schedCancelBtn").onclick = () => $("schedForm").classList.add("hidden");
+  $("schedSaveBtn").onclick = async () => {
+    const v = $("schedTime").value;
+    if (!v) { $("schedMsg").textContent = "Pick a time."; return; }
+    const ready = new Date(v).getTime() / 1000;
+    $("schedSaveBtn").disabled = true;
+    const r = await api("/api/schedules", { method: "POST", headers: H,
+      body: JSON.stringify({ ready_at: ready, target_f: Number($("schedTemp").value) }) });
+    $("schedSaveBtn").disabled = false;
+    if (!r.ok) { $("schedMsg").textContent = r.data.error || r.data.detail || "Couldn't save."; return; }
+    $("schedForm").classList.add("hidden");
+    loadSchedules();
+  };
+  setInterval(() => { if (!$("main").classList.contains("hidden")) loadSchedules(); }, 60000);
 
   // ---------------- power
   $("power").onclick = () => {

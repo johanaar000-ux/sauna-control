@@ -127,6 +127,7 @@ def test_turn_on_needs_confirm(monkeypatch):
 
 def test_turn_on_off_and_hot_by(monkeypatch):
     app, fake, _ = make(monkeypatch)
+    fake.current = 21.0  # ~70 F start
     with TestClient(app) as c:
         login(c)
         r = c.post("/api/power", json={"on": True, "confirm": True}, headers=H)
@@ -136,11 +137,12 @@ def test_turn_on_off_and_hot_by(monkeypatch):
         assert fake.sent[-1] == ("active", True)
         # session 60 min, just started -> hot by ~ now + 60 min
         assert abs(d["hot_by"] - (time.time() + 3600)) < 30
-        # 20 minutes elapsed on the device countdown
+        # 20 minutes elapsed on the device countdown: hot-by stays start + ~60
         fake.remaining = 40
+        fake.current = 45.0
         app.state.sauna["cache"] = None
         d = c.get("/api/status").json()
-        assert abs(d["hot_by"] - (time.time() + 40 * 60)) < 30
+        assert abs(d["hot_by"] - (time.time() + 40 * 60)) < 60
         # reaches target -> Hot now, no hot_by
         fake.current = 78
         app.state.sauna["cache"] = None
@@ -171,9 +173,11 @@ def test_target_clamp_and_conversion(monkeypatch):
     with TestClient(app) as c:
         login(c)
         c.post("/api/target", json={"temp_f": 250}, headers=H)
-        assert fake.sent[-1] == ("target", 110)  # 230 F cap
+        assert fake.sent[-1] == ("target", 87)  # 190 F cap, rounded inward (87 C = 188.6 F)
         c.post("/api/target", json={"temp_f": 50}, headers=H)
-        assert fake.sent[-1] == ("target", 40)  # 104 F floor
+        assert fake.sent[-1] == ("target", 58)  # 135 F floor, rounded inward (58 C = 136.4 F)
+        d = c.get("/api/status").json()
+        assert d["min_f"] == 136 and d["max_f"] == 189
         r = c.post("/api/target", json={"temp_f": 171}, headers=H)
         assert fake.sent[-1] == ("target", 77)
         assert r.json()["target_f"] == 171
