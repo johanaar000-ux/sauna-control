@@ -6,3 +6,4 @@ tools/node_modules/
 tools/shots/
 tools/*.png
 .env
+tools/dbg*.js
