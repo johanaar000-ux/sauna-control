@@ -36,7 +36,14 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
-from .harvia import AutoClient, HarviaAuthError, HarviaError, MockClient, SaunaState
+from .harvia import (
+    AutoClient,
+    HarviaAuthError,
+    HarviaError,
+    HarviaNoDevicesError,
+    MockClient,
+    SaunaState,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("sauna")
@@ -450,11 +457,20 @@ def create_app(client: Any = None, store: Any = None, settings: Settings | None 
         }
 
     def cloud_error(e: Exception) -> JSONResponse:
-        if isinstance(e, HarviaAuthError):
-            msg = "Can't sign in to MyHarvia. Check the MyHarvia login saved on the server."
+        if isinstance(e, HarviaNoDevicesError):
+            msg = "Signed in to MyHarvia, but no sauna was found on that account."
+            code = 502
+        elif isinstance(e, HarviaAuthError):
+            reason = getattr(e, "reason", "rejected")
+            msg = {
+                "unconfirmed": "MyHarvia says this account's email isn't confirmed yet.",
+                "reset_required": "MyHarvia wants the password reset. Reset it in the MyHarvia app, then update it on the server.",
+                "mfa": "MyHarvia asked for an extra sign-in step (verification code), which this page can't do.",
+                "new_password": "MyHarvia wants a new password set before signing in. Do that in the MyHarvia app.",
+            }.get(reason, "MyHarvia said the email or password is wrong.")
             code = 502
         else:
-            msg = "Can't reach the sauna right now. Try again in a moment."
+            msg = "Couldn't reach Harvia. Try again in a moment."
             code = 503
         log.warning("cloud error: %s: %s", type(e).__name__, e)
         return JSONResponse({"error": msg}, status_code=code)

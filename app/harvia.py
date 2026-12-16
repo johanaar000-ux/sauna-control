@@ -32,10 +32,10 @@ FENIX_ENDPOINTS = "https://api.harvia.io/endpoints"
 STATUS_BIT_DOOR = 1 << 1  # Xenio statusCodes bit 1: safety circuit / door open
 
 _CREDENTIAL_ERRORS = {
-    "NotAuthorizedException",
-    "UserNotFoundException",
-    "UserNotConfirmedException",
-    "PasswordResetRequiredException",
+    "NotAuthorizedException": "rejected",
+    "UserNotFoundException": "rejected",
+    "UserNotConfirmedException": "unconfirmed",
+    "PasswordResetRequiredException": "reset_required",
 }
 
 
@@ -45,6 +45,14 @@ class HarviaError(Exception):
 
 class HarviaAuthError(HarviaError):
     """Username or password rejected."""
+
+    def __init__(self, msg: str, reason: str = "rejected") -> None:
+        super().__init__(msg)
+        self.reason = reason  # rejected | unconfirmed | reset_required | mfa | new_password
+
+
+class HarviaNoDevicesError(HarviaError):
+    """Signed in fine, but this cloud account has no sauna."""
 
 
 @dataclass
@@ -129,6 +137,7 @@ class XenioClient:
     def _login_sync(self, eps: dict) -> None:
         from botocore.exceptions import ClientError
         from pycognito import Cognito
+        from pycognito.exceptions import ForceChangePasswordException, MFAChallengeException
 
         if self._cognito is None:
             u = eps["users"]
@@ -140,11 +149,33 @@ class XenioClient:
                 self._cognito.check_token(renew=True)
             else:
                 self._cognito.authenticate(password=self._pass)
+        except ForceChangePasswordException as e:
+            log.warning("xenio login: Cognito requires a new password")
+            raise HarviaAuthError("MyHarvia wants a new password", "new_password") from e
+        except MFAChallengeException as e:
+            log.warning("xenio login: Cognito requires MFA")
+            raise HarviaAuthError("MyHarvia requires MFA", "mfa") from e
         except ClientError as e:
             code = e.response.get("Error", {}).get("Code", "")
+            # Emails are often stored lowercase; retry once with a lowercase username.
+            if code in ("UserNotFoundException", "NotAuthorizedException") and self._user != self._user.lower():
+                log.info("xenio login: Cognito %s, retrying with lowercase email", code)
+                u = eps["users"]
+                self._cognito = Cognito(
+                    u["userPoolId"], u["clientId"], username=self._user.lower(), user_pool_region=XENIO_REGION
+                )
+                try:
+                    self._cognito.authenticate(password=self._pass)
+                    log.info("xenio login ok with lowercase email")
+                    return
+                except ClientError as e2:
+                    e, code = e2, e2.response.get("Error", {}).get("Code", "")
             if code in _CREDENTIAL_ERRORS:
-                raise HarviaAuthError("MyHarvia login rejected") from e
+                log.warning("xenio login rejected by Cognito: %s", code)
+                raise HarviaAuthError("MyHarvia login rejected", _CREDENTIAL_ERRORS[code]) from e
+            log.warning("xenio login failed: Cognito %s", code)
             raise HarviaError(f"Cognito error {code}") from e
+
 
     async def _id_token(self) -> str:
         async with self._lock:
@@ -290,6 +321,7 @@ class FenixClient:
             json={"username": self._user, "password": self._pass},
         )
         if r.status_code in (400, 401, 403, 404):
+            log.warning("harvia.io login rejected: HTTP %s", r.status_code)
             raise HarviaAuthError("MyHarvia 2 login rejected")
         if r.status_code >= 400:
             raise HarviaError(f"Login HTTP {r.status_code}")
@@ -437,8 +469,8 @@ class AutoClient:
     def __init__(self, username: str, password: str, http: httpx.AsyncClient, prefer: str = "auto"):
         self.prefer = prefer
         order = {
-            "xenio": [XenioClient],
-            "classic": [XenioClient],  # "MyHarvia for Xenio"
+            "xenio": [XenioClient, FenixClient],
+            "classic": [XenioClient, FenixClient],  # "MyHarvia for Xenio", harvia.io as fallback
             "fenix": [FenixClient],
         }.get(prefer, [XenioClient, FenixClient])
         self._candidates = [c(username, password, http) for c in order]
@@ -451,18 +483,34 @@ class AutoClient:
     async def list_devices(self) -> list[str]:
         if self.inner:
             return await self.inner.list_devices()
-        errors = []
+        errors: list[str] = []
+        reasons: list[str] = []
+        unreachable = False
+        signed_in_no_devices = False
         for c in self._candidates:
             try:
                 ids = await c.list_devices()
+                if not ids:
+                    signed_in_no_devices = True
+                    errors.append(f"{c.backend}: signed in, no sauna on this account")
+                    log.info("%s: signed in but no sauna found, trying next", c.backend)
+                    continue
                 self.inner = c
                 log.info("Using Harvia backend %s (%d device(s))", c.backend, len(ids))
                 return ids
             except HarviaAuthError as e:
+                reasons.append(getattr(e, "reason", "rejected"))
                 errors.append(f"{c.backend}: {e}")
             except (HarviaError, httpx.HTTPError) as e:
-                errors.append(f"{c.backend}: {e}")
-        raise HarviaAuthError("; ".join(errors) or "No backend")
+                unreachable = True
+                errors.append(f"{c.backend}: {type(e).__name__}: {e}")
+        log.warning("Harvia connect failed: %s", "; ".join(errors))
+        if signed_in_no_devices and not unreachable:
+            raise HarviaNoDevicesError("; ".join(errors))
+        if reasons and not unreachable:
+            special = [r for r in reasons if r != "rejected"]
+            raise HarviaAuthError("; ".join(errors), special[0] if special else "rejected")
+        raise HarviaError("; ".join(errors) or "No backend")
 
     def _need(self):
         if not self.inner:
