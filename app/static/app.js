@@ -22,7 +22,45 @@
     navigator.serviceWorker.addEventListener("controllerchange", () => {
       if (hadController) location.reload();
     });
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      if (!event.data || event.data.type !== "shell-updated") return;
+      const k = "saunaShellReload";
+      const last = Number(sessionStorage.getItem(k) || 0);
+      if (Date.now() - last < 10000) return;
+      sessionStorage.setItem(k, String(Date.now()));
+      location.reload();
+    });
+    navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => {});
+  }
+
+  function keyboardInset() {
+    const vv = window.visualViewport;
+    if (!vv) return 0;
+    return Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+  }
+  function revealField(el) {
+    const scroller = el.closest(".scroll, .screen");
+    if (!scroller) return;
+    const vv = window.visualViewport;
+    const limit = (vv ? vv.offsetTop + vv.height : window.innerHeight) - 12;
+    const topLimit = (vv ? vv.offsetTop : 0) + 8;
+    const r = el.getBoundingClientRect();
+    if (r.bottom > limit) scroller.scrollTop += r.bottom - limit + 8;
+    else if (r.top < topLimit) scroller.scrollTop += r.top - topLimit;
+  }
+  function syncKeyboard() {
+    document.documentElement.style.setProperty("--kb", keyboardInset() + "px");
+    const el = document.activeElement;
+    if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) revealField(el);
+  }
+  document.addEventListener("focusin", (e) => {
+    if (!e.target || !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+    setTimeout(syncKeyboard, 40);
+    setTimeout(syncKeyboard, 320);
+  });
+  if (window.visualViewport) {
+    visualViewport.addEventListener("resize", syncKeyboard);
+    visualViewport.addEventListener("scroll", syncKeyboard);
   }
 
   async function api(path, opts = {}) {
@@ -89,6 +127,7 @@
     schedules = cached.schedules || null;
     show("main");
     $("whoami").textContent = greeting(me.name || "");
+    $("whoami").classList.toggle("locked", !!(me && me.per_person_pins));
     $("demoTag").classList.toggle("hidden", !me.demo);
     setUpdating(true);
     render();
@@ -209,6 +248,7 @@
     show("main");
     showTab("sauna");
     $("whoami").textContent = greeting(me.name || "");
+    $("whoami").classList.toggle("locked", !!(me && me.per_person_pins));
     $("demoTag").classList.toggle("hidden", !me.demo);
     setUpdating(true);
     (async () => {
@@ -252,6 +292,7 @@
     if (!status) return;
     clockSkew = (status.server_now || Date.now() / 1000) - Date.now() / 1000;
     $("whoami").textContent = greeting((me && me.name) || status.you || "");
+    $("whoami").classList.toggle("locked", !!(me && me.per_person_pins));
     $("curTemp").textContent = status.current_f == null ? "--" : status.current_f;
     const pill = $("pill");
     if (!status.on) { pill.textContent = "Off"; pill.className = "pill off"; }
@@ -410,7 +451,13 @@
     $("panelSauna").classList.toggle("hidden", name !== "sauna");
     $("panelWho").classList.toggle("hidden", name !== "who");
     $("panelFamily").classList.toggle("hidden", name !== "family");
-    document.querySelectorAll(".tabs button").forEach((b) => b.classList.toggle("on", b.dataset.tab === name));
+    document.querySelectorAll(".tabs button").forEach((b) => {
+      const on = b.dataset.tab === name;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
+    const scroller = $("scroll");
+    if (scroller) scroller.scrollTop = 0;
     if (name !== "sauna") loadSessions();
   }
   document.querySelectorAll(".tabs button").forEach((b) => { b.onclick = () => showTab(b.dataset.tab); });
@@ -678,7 +725,7 @@
       const why = x.alert_note || x.note || "";
       text.textContent = kind + ": Hot by " + dayTime(x.ready_at) + (why ? ". " + why : "");
       const ok = document.createElement("button");
-      ok.className = "secondary"; ok.type = "button"; ok.textContent = "OK";
+      ok.className = "linkbtn"; ok.type = "button"; ok.textContent = "OK";
       ok.onclick = async () => {
         ok.disabled = true;
         await api("/api/schedules/" + x.id + "/ack", { method: "POST", headers: H });
@@ -700,10 +747,10 @@
       const actions = document.createElement("div");
       actions.className = "acts";
       const edit = document.createElement("button");
-      edit.className = "secondary"; edit.type = "button"; edit.textContent = "Edit";
+      edit.className = "linkbtn"; edit.type = "button"; edit.textContent = "Edit";
       edit.onclick = () => openSchedForm(x);
       const b = document.createElement("button");
-      b.className = "secondary"; b.type = "button"; b.textContent = "Cancel";
+      b.className = "linkbtn danger"; b.type = "button"; b.textContent = "Cancel";
       b.onclick = async () => {
         b.disabled = true;
         await api("/api/schedules/" + x.id + "/cancel", { method: "POST", headers: H });
@@ -784,6 +831,8 @@
     $("schedDate").value = pick.date || "";
     $("schedMsg").textContent = "";
     updateSchedPreview();
+    const form = $("schedForm");
+    setTimeout(() => form.scrollIntoView({ block: "start" }), 40);
   }
 
   $("schedAddBtn").onclick = () => openSchedForm(null);

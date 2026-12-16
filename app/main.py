@@ -38,6 +38,19 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+
+
+class FreshStatic(StaticFiles):
+    """CSS and JS must revalidate. Without Cache-Control, phones keep a stale sheet."""
+
+    async def get_response(self, path: str, scope):
+        response = await super().get_response(path, scope)
+        lower = path.lower()
+        if lower.endswith((".css", ".js", ".webmanifest", ".html")):
+            response.headers["Cache-Control"] = "no-cache"
+        elif lower.endswith((".png", ".jpg", ".jpeg", ".webp", ".svg", ".ico")):
+            response.headers["Cache-Control"] = "public, max-age=86400"
+        return response
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from .heat import heatup_minutes
@@ -752,9 +765,10 @@ def create_app(
 
     @app.get("/manifest.webmanifest")
     async def manifest():
-        return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json")
+        return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json",
+                            headers={"Cache-Control": "no-cache"})
 
-    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+    app.mount("/static", FreshStatic(directory=STATIC), name="static")
 
     # ---------------- auth
     @app.get("/api/me")

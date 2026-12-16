@@ -84,6 +84,13 @@ def test_health_and_page(monkeypatch):
         assert c.get("/").status_code == 200
         assert c.get("/sw.js").status_code == 200
         assert c.get("/manifest.webmanifest").status_code == 200
+        css = c.get("/static/style.css")
+        js = c.get("/static/app.js")
+        assert css.status_code == 200 and js.status_code == 200
+        assert css.headers["cache-control"] == "no-cache"
+        assert js.headers["cache-control"] == "no-cache"
+        assert c.get("/").headers["cache-control"] == "no-cache"
+        assert c.get("/manifest.webmanifest").headers["cache-control"] == "no-cache"
 
 
 def test_requires_pin(monkeypatch):
