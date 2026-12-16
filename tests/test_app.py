@@ -253,3 +253,70 @@ def test_no_pin_reports_unconfigured(monkeypatch):
         assert c.get("/api/me").json()["configured"] is False
         r = c.post("/api/login", json={"pin": "1234"})
         assert r.status_code == 503 and "No PIN" in r.json()["error"]
+
+
+def _lockout_setup(monkeypatch, admin=None):
+    monkeypatch.setenv("VAPID_PUBLIC_KEY", "pub")
+    monkeypatch.setenv("VAPID_PRIVATE_KEY", "priv")
+    if admin:
+        monkeypatch.setenv("SAUNA_ADMIN_NAME", admin)
+    else:
+        monkeypatch.delenv("SAUNA_ADMIN_NAME", raising=False)
+    app, fake, store = make(monkeypatch)
+    sent = []
+    import pywebpush
+
+    def fake_webpush(subscription_info, data, **kw):
+        sent.append((subscription_info["endpoint"], json.loads(data)["body"]))
+    monkeypatch.setattr(pywebpush, "webpush", fake_webpush)
+    return app, store, sent
+
+
+def _sub(store, ep, name):
+    store.items[ep] = {"endpoint": ep, "keys": {"p256dh": "x", "auth": "y"}, "_name": name, "_device": ep}
+
+
+import json
+
+IPHONE = {"User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)"}
+
+
+def test_phone_lockout_alerts_aaron_only(monkeypatch):
+    app, store, sent = _lockout_setup(monkeypatch)
+    _sub(store, "https://push.example/aaron", "Aaron")
+    _sub(store, "https://push.example/dad", "Dad")
+    with TestClient(app) as c:
+        for i in range(4):
+            assert c.post("/api/login", json={"pin": "0000"}, headers=IPHONE).status_code == 401
+        assert sent == []
+        assert c.post("/api/login", json={"pin": "0000"}, headers=IPHONE).status_code == 401
+        time.sleep(0.2)
+        assert [e for e, _ in sent] == ["https://push.example/aaron"]
+        body = sent[0][1]
+        assert body.startswith("Sauna page: a phone was locked out after 5 wrong PINs (")
+        assert "iPhone" in body and "." not in body.split("(")[0]
+        # more tries while locked: throttled, still one alert
+        for _ in range(3):
+            assert c.post("/api/login", json={"pin": "0000"}, headers=IPHONE).status_code == 429
+        time.sleep(0.2)
+        assert len(sent) == 1
+
+
+def test_global_lockout_alerts_admin_name(monkeypatch):
+    app, store, sent = _lockout_setup(monkeypatch, admin="Dad")
+    _sub(store, "https://push.example/aaron", "Aaron")
+    _sub(store, "https://push.example/dad", "dad")
+    with TestClient(app) as c:
+        codes = []
+        for i in range(30):
+            codes.append(c.post("/api/login", json={"pin": "0000"},
+                                headers={"CF-Connecting-IP": f"10.0.0.{i}",
+                                         "User-Agent": "Mozilla/5.0 (Linux; Android 14)"}).status_code)
+        time.sleep(0.3)
+        assert codes[-1] == 401
+        bodies = [b for _, b in sent]
+        eps = {e for e, _ in sent}
+        assert eps == {"https://push.example/dad"}
+        assert any("locked for everyone after 30 wrong PINs" in b and "Android" in b for b in bodies)
+        # phone lockouts happened too (each IP fails once, so none) -> only global
+        assert all("locked out after 5" not in b for b in bodies)

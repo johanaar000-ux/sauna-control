@@ -75,6 +75,7 @@ class Settings:
             except ValueError:
                 log.error("SAUNA_USERS is not valid JSON; ignoring it")
         self.names = [n.strip() for n in _env("SAUNA_NAMES", "Aaron,Dad,Brother").split(",") if n.strip()]
+        self.admin_name = _env("SAUNA_ADMIN_NAME", "Aaron")
         if self.users:
             self.names = list(self.users.keys())
         self.session_min = float(_env("SAUNA_SESSION_MINUTES", "60"))
@@ -116,16 +117,20 @@ class PinLimiter:
         while q and now - q[0] > self.window:
             q.popleft()
 
-    def blocked(self, ip: str) -> int:
+    def blocked_kind(self, ip: str) -> tuple[int, str | None]:
+        """(seconds to wait, 'phone' | 'global' | None)."""
         now = time.time()
         q = self.fails[ip]
         self._trim(q, now)
         self._trim(self.all, now)
         if len(q) >= self.per_ip:
-            return int(self.window - (now - q[0])) + 1
+            return int(self.window - (now - q[0])) + 1, "phone"
         if len(self.all) >= self.global_max:
-            return int(self.window - (now - self.all[0])) + 1
-        return 0
+            return int(self.window - (now - self.all[0])) + 1, "global"
+        return 0, None
+
+    def blocked(self, ip: str) -> int:
+        return self.blocked_kind(ip)[0]
 
     def fail(self, ip: str) -> None:
         now = time.time()
@@ -327,25 +332,55 @@ def create_app(client: Any = None, store: Any = None, settings: Settings | None 
         d = datetime.fromtimestamp(ts, ZoneInfo(s.tz))
         return d.strftime("%I:%M %p").lstrip("0")
 
-    async def notify(who: str | None, ready: float | None, exclude_device: str | None) -> None:
+
+    def device_hint(ua: str) -> str:
+        u = (ua or "").lower()
+        if "iphone" in u:
+            return "iPhone"
+        if "ipad" in u:
+            return "iPad"
+        if "android" in u:
+            return "Android"
+        if "windows" in u:
+            return "Windows PC"
+        if "macintosh" in u or "mac os" in u:
+            return "Mac"
+        return "unknown device"
+
+    lockout_alerts: dict[str, float] = {}  # lockout type -> last alert time
+    ALERT_GAP = 15 * 60
+
+    async def alert_admin(kind: str, ua: str) -> None:
+        """Tell the admin phone(s) about a PIN lockout. At most one alert per 15 min per type."""
         if not s.push_enabled:
             return
-        when = fmt_time(ready)
-        if who:
-            body = f"{who} is taking steam at {when}" if when else f"{who} turned the sauna on"
+        now = time.time()
+        last = lockout_alerts.get(kind)
+        if last is not None and now - last < ALERT_GAP:
+            return
+        lockout_alerts[kind] = now
+        when = fmt_time(now)
+        hint = device_hint(ua)
+        if kind == "phone":
+            body = f"Sauna page: a phone was locked out after {limiter.per_ip} wrong PINs ({when}, {hint})"
         else:
-            body = f"The sauna was turned on, hot by {when}" if when else "The sauna was turned on"
+            body = (
+                f"Sauna page: PIN entry was locked for everyone after {limiter.global_max} "
+                f"wrong PINs ({when}, last try from {hint})"
+            )
         try:
             subs = await store.all()
-        except Exception as e:  # storage down: skip, don't break control
+        except Exception as e:
             log.warning("push store read failed: %s", e)
             return
+        admin = s.admin_name.strip().lower()
+        targets = [x for x in subs if str(x.get("_name") or "").strip().lower() == admin]
+        await send_push(targets, json.dumps({"title": "Sauna", "body": body, "tag": f"sauna-lockout-{kind}"}))
+
+    async def send_push(subs: list[dict], payload: str) -> None:
         from pywebpush import WebPushException, webpush
 
-        payload = json.dumps({"title": "Sauna", "body": body, "tag": "sauna-on"})
         for sub in subs:
-            if exclude_device and sub.get("_device") == exclude_device:
-                continue
             info = {k: v for k, v in sub.items() if not k.startswith("_")}
             try:
                 await asyncio.to_thread(
@@ -367,6 +402,22 @@ def create_app(client: Any = None, store: Any = None, settings: Settings | None 
                     log.warning("push failed (%s)", code)
             except Exception as e:
                 log.warning("push failed: %s", type(e).__name__)
+
+    async def notify(who: str | None, ready: float | None, exclude_device: str | None) -> None:
+        if not s.push_enabled:
+            return
+        when = fmt_time(ready)
+        if who:
+            body = f"{who} is taking steam at {when}" if when else f"{who} turned the sauna on"
+        else:
+            body = f"The sauna was turned on, hot by {when}" if when else "The sauna was turned on"
+        try:
+            subs = await store.all()
+        except Exception as e:  # storage down: skip, don't break control
+            log.warning("push store read failed: %s", e)
+            return
+        targets = [x for x in subs if not (exclude_device and x.get("_device") == exclude_device)]
+        await send_push(targets, json.dumps({"title": "Sauna", "body": body, "tag": "sauna-on"}))
 
     def clamp_target_c(temp_f: float) -> int:
         f = max(s.min_f, min(s.max_f, temp_f))
@@ -448,8 +499,10 @@ def create_app(client: Any = None, store: Any = None, settings: Settings | None 
         if not s.configured:
             return JSONResponse({"error": "No PIN is set on the server yet."}, status_code=503)
         ip = client_ip(request)
-        wait = limiter.blocked(ip)
+        wait, kind = limiter.blocked_kind(ip)
         if wait:
+            if kind:
+                asyncio.create_task(alert_admin(kind, request.headers.get("user-agent", "")))
             return JSONResponse({"error": f"Too many tries. Wait {max(1, wait // 60)} min."}, status_code=429)
         try:
             body = await request.json()
@@ -467,6 +520,9 @@ def create_app(client: Any = None, store: Any = None, settings: Settings | None 
         await asyncio.sleep(0.3)
         if not good:
             limiter.fail(ip)
+            _, kind = limiter.blocked_kind(ip)  # this wrong PIN may have just caused a lockout
+            if kind:
+                asyncio.create_task(alert_admin(kind, request.headers.get("user-agent", "")))
             return JSONResponse({"error": "Wrong PIN"}, status_code=401)
         limiter.ok(ip)
         data = {"name": name, "dev": secrets.token_hex(8), "t": int(time.time())}
