@@ -11,7 +11,9 @@ Env vars (never hard-code secrets):
   SAUNA_MIN_TEMP_F / SAUNA_MAX_TEMP_F   wheel limits, default and hard limits 135 / 190 (env can only narrow)
   SAUNA_TZ                   time zone for push text, default America/Los_Angeles
   VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT   Web Push keys (optional; push off if missing)
-  SUPABASE_URL, SUPABASE_SERVICE_KEY, SUPABASE_TABLE  optional storage for push subscriptions
+  SUPABASE_URL, SUPABASE_SERVICE_KEY   optional Supabase (not Piper) for the family notebook
+  SUPABASE_STATE_TABLE       default sauna_state, one jsonb row that holds everything
+  SAUNA_DATA_DIR             JSON file folder; default data/ outside tests
   SAUNA_MOCK=1               demo mode with a fake sauna (no Harvia calls)
 """
 from __future__ import annotations
@@ -39,7 +41,19 @@ from fastapi.staticfiles import StaticFiles
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from .heat import heatup_minutes
-from .schedules import ACTIVE, MemoryScheduleStore, SupabaseScheduleStore, new_schedule
+from .learn import blend_heatup, rate_info
+from .persist import (
+    PushView,
+    SchedView,
+    make_blob,
+    merge_by_id,
+    merge_favorites,
+    public_vault,
+    sanitize_heat,
+    sanitize_schedule,
+    sanitize_session,
+)
+from .schedules import ACTIVE, new_schedule, roll_weekly, stamp_weekly, next_weekly_ts
 from .harvia import (
     AutoClient,
     HarviaAuthError,
@@ -100,6 +114,8 @@ class Settings:
         self.heat_max_min = float(_env("SAUNA_HEATUP_MAX_MINUTES", "90"))
         self.tick_secret = _env("SAUNA_TICK_SECRET")
         self.sched_table = _env("SUPABASE_SCHEDULE_TABLE", "sauna_schedules")
+        self.state_table = _env("SUPABASE_STATE_TABLE", "sauna_state")
+        self.data_dir = _env("SAUNA_DATA_DIR")
         # Aaron: "MAX THE TEMP AT 190 AND BOTTOM AT 135." Hard limits, env can only narrow them.
         self.min_f = max(135, int(_env("SAUNA_MIN_TEMP_F", "135")))
         self.max_f = min(190, int(_env("SAUNA_MAX_TEMP_F", "190")))
@@ -241,6 +257,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app):
         task = None
+        try:
+            await blob.load()
+        except Exception as e:
+            log.warning("state load failed: %s", type(e).__name__)
         loop_default = "0" if (s.mock or os.environ.get("PYTEST_CURRENT_TEST")) else "1"
         if os.environ.get("SAUNA_SCHED_LOOP", loop_default) == "1":
             task = asyncio.create_task(schedule_loop())
@@ -256,18 +276,11 @@ def create_app(
             client = MockClient()
         else:
             client = AutoClient(s.harvia_user, s.harvia_pass, http, s.backend)
+    blob = make_blob(s, http)
     if store is None:
-        store = (
-            SupabaseStore(s.supabase_url, s.supabase_key, s.supabase_table, http)
-            if s.supabase_url and s.supabase_key
-            else MemoryStore()
-        )
+        store = PushView(blob)
     if sched_store is None:
-        sched_store = (
-            SupabaseScheduleStore(s.supabase_url, s.supabase_key, s.sched_table, http)
-            if s.supabase_url and s.supabase_key
-            else MemoryScheduleStore()
-        )
+        sched_store = SchedView(blob)
     signer = URLSafeTimedSerializer(s.secret, salt="sauna-session")
     limiter = PinLimiter()
 
@@ -345,7 +358,12 @@ def create_app(
         return st["seen_on_since"]
 
     def estimate_minutes(current_f: float | None, target_f: float | None) -> float | None:
-        return heatup_minutes(current_f, target_f, s.session_min, s.heat_ref_f, s.heat_max_min)
+        base = heatup_minutes(current_f, target_f, s.session_min, s.heat_ref_f, s.heat_max_min)
+        try:
+            samples = list(blob.doc.get("heat") or [])
+        except Exception:
+            samples = []
+        return blend_heatup(current_f, target_f, samples, base, s.heat_max_min)
 
     def hot_by(state: SaunaState) -> float | None:
         """Epoch seconds when the sauna should be hot. None when off.
@@ -381,19 +399,156 @@ def create_app(
             and state.current_c >= state.target_c
         )
 
-    async def track_transition(state: SaunaState) -> None:
-        was = st["was_on"]
-        if state.on and not was:
-            if st["seen_on_since"] is None:
+    def restore_active() -> None:
+        """Bring the in-memory session back after a restart, once."""
+        if st.get("_restored"):
+            return
+        st["_restored"] = True
+        active = blob.doc.get("active")
+        if not isinstance(active, dict):
+            return
+        try:
+            started = float(active.get("at") or 0)
+        except (TypeError, ValueError):
+            return
+        if time.time() - started > 6 * 3600:
+            return
+        st["session_token"] = active.get("id")
+        st["turned_on_by"] = active.get("by") or None
+        st["seen_on_since"] = started
+        st["session_start_f"] = active.get("start_f")
+        st["session_dev"] = active.get("dev") or ""
+        st["hot_sent"] = bool(active.get("hot_sent"))
+        st["ending_sent"] = bool(active.get("ending_sent"))
+        st["stall_sent"] = bool(active.get("stall_sent"))
+        st["cold_sent"] = bool(active.get("cold_sent"))
+        st["was_on"] = True
+        st["was_hot"] = bool(active.get("hot_sent"))
+
+    async def record_session(by: str, state: SaunaState) -> dict | None:
+        if st.get("session_token"):
+            return None
+        sid = secrets.token_hex(4)
+        st["session_token"] = sid
+        target_f = c_to_f(state.target_c)
+        start_f = st.get("session_start_f")
+        if start_f is None:
+            start_f = c_to_f(state.current_c)
+            st["session_start_f"] = start_f
+        item = {
+            "id": sid,
+            "by": by or "Someone",
+            "at": st.get("seen_on_since") or time.time(),
+            "target_f": target_f,
+            "start_f": start_f,
+            "dev": st.get("session_dev") or "",
+            "updated_at": time.time(),
+        }
+        try:
+            await blob.add_session(item)
+        except Exception as e:
+            log.warning("session save failed: %s", type(e).__name__)
+        return item
+
+    async def on_became_hot(state: SaunaState) -> None:
+        st["hot_sent"] = True
+        start = session_start(state) or st.get("seen_on_since")
+        start_f = st.get("session_start_f")
+        target_f = c_to_f(state.target_c)
+        if start and start_f is not None and target_f is not None:
+            minutes = (time.time() - float(start)) / 60
+            if 5 <= minutes <= 120 and target_f > float(start_f) + 10:
+                try:
+                    await blob.add_heat({
+                        "id": st.get("session_token") or secrets.token_hex(4),
+                        "start_f": float(start_f),
+                        "target_f": float(target_f),
+                        "minutes": round(minutes, 1),
+                        "at": time.time(),
+                        "updated_at": time.time(),
+                    })
+                except Exception as e:
+                    log.warning("heat sample save failed: %s", type(e).__name__)
+        try:
+            await blob.mark_active(hot_sent=True)
+        except Exception:
+            pass
+        asyncio.create_task(push_body("Sauna's hot", "sauna-hot", st.get("session_dev")))
+
+    async def on_session_end() -> None:
+        if st.get("cold_sent"):
+            return
+        st["cold_sent"] = True
+        started = st.get("seen_on_since")
+        long_enough = bool(started) and time.time() - float(started) >= 120
+        hot_already = bool(st.get("hot_sent"))
+        try:
+            if long_enough or hot_already:
+                cold = {"at": time.time(), "by": st.get("turned_on_by") or "", "updated_at": time.time()}
+                await blob.set_cold(cold)
+                asyncio.create_task(push_body("Session over. Cold plunge time?", "sauna-cold", None))
+            else:
+                await blob.clear_active()
+        except Exception as e:
+            log.warning("session end save failed: %s", type(e).__name__)
+
+    async def note_state(state: SaunaState) -> None:
+        restore_active()
+        was = st.get("was_on")
+        was_hot = st.get("was_hot")
+        hot = is_hot(state)
+        if state.on and was is False and not st.get("turned_on_by"):
+            # Turned on somewhere else (panel or MyHarvia app).
+            if st.get("seen_on_since") is None:
                 st["seen_on_since"] = time.time()
-            if was is False and st["turned_on_by"] is None:
-                # Turned on somewhere else (panel or MyHarvia app).
-                asyncio.create_task(notify(None, hot_by(state), exclude_device=None))
+            st["turned_on_by"] = "Someone"
+            await record_session("Someone", state)
+            asyncio.create_task(notify(None, hot_by(state), exclude_device=None))
+        elif state.on and st.get("seen_on_since") is None:
+            st["seen_on_since"] = time.time()
+        if state.on and hot and was_hot is False and not st.get("hot_sent"):
+            await on_became_hot(state)
+        if was and not state.on:
+            await on_session_end()
         if not state.on:
             st["seen_on_since"] = None
             st["turned_on_by"] = None
             st["session_start_f"] = None
+            st["session_token"] = None
+            st["was_hot"] = None
+        else:
+            st["was_hot"] = hot
         st["was_on"] = state.on
+
+    async def track_transition(state: SaunaState) -> None:
+        await note_state(state)
+
+    def turns_off_at(state: SaunaState) -> float | None:
+        if not state.on:
+            return None
+        if state.remaining_min is not None:
+            return time.time() + float(state.remaining_min) * 60
+        start = session_start(state)
+        total = state.on_time_min or s.session_min
+        if start:
+            return float(start) + float(total) * 60
+        return None
+
+    def heat_progress(state: SaunaState) -> float | None:
+        if not state.on or is_hot(state):
+            return None
+        start_f = st.get("session_start_f")
+        cur = c_to_f(state.current_c)
+        tgt = c_to_f(state.target_c)
+        if start_f is not None and cur is not None and tgt is not None and tgt > start_f:
+            return round(max(0.0, min(1.0, (cur - start_f) / (tgt - start_f))), 3)
+        start = session_start(state)
+        if start and tgt is not None:
+            mins = estimate_minutes(start_f if start_f is not None else cur, tgt) or s.session_min
+            if mins <= 0:
+                return 1.0
+            return round(max(0.0, min(1.0, (time.time() - float(start)) / (mins * 60))), 3)
+        return None
 
     def fmt_time(ts: float | None) -> str:
         if ts is None:
@@ -472,21 +627,24 @@ def create_app(
             except Exception as e:
                 log.warning("push failed: %s", type(e).__name__)
 
-    async def notify(who: str | None, ready: float | None, exclude_device: str | None) -> None:
+    async def push_body(body: str, tag: str, exclude_device: str | None) -> None:
         if not s.push_enabled:
             return
+        try:
+            subs = await store.all()
+        except Exception as e:
+            log.warning("push store read failed: %s", e)
+            return
+        targets = [x for x in subs if not (exclude_device and x.get("_device") == exclude_device)]
+        await send_push(targets, json.dumps({"title": "Sauna", "body": body, "tag": tag}))
+
+    async def notify(who: str | None, ready: float | None, exclude_device: str | None) -> None:
         when = fmt_time(ready)
         if who:
             body = f"{who} is taking steam at {when}" if when else f"{who} turned the sauna on"
         else:
             body = f"The sauna was turned on, hot by {when}" if when else "The sauna was turned on"
-        try:
-            subs = await store.all()
-        except Exception as e:  # storage down: skip, don't break control
-            log.warning("push store read failed: %s", e)
-            return
-        targets = [x for x in subs if not (exclude_device and x.get("_device") == exclude_device)]
-        await send_push(targets, json.dumps({"title": "Sauna", "body": body, "tag": "sauna-on"}))
+        await push_body(body, "sauna-on", exclude_device)
 
     def limit_c() -> tuple[int, int]:
         # Whole °C, rounded inward so the real setpoint stays within min_f..max_f.
@@ -503,9 +661,33 @@ def create_app(
         lo, hi = limit_c()
         return c_to_f(lo), c_to_f(hi)
 
+    def favorite_f(name: str) -> int | None:
+        fav = (blob.doc.get("favorites") or {}).get(name or "")
+        if isinstance(fav, dict) and fav.get("temp_f") is not None:
+            try:
+                return int(fav["temp_f"])
+            except (TypeError, ValueError):
+                return None
+        return None
+
+    def cold_public() -> dict | None:
+        cold = blob.doc.get("cold")
+        if not isinstance(cold, dict):
+            return None
+        try:
+            at = float(cold.get("at") or 0)
+        except (TypeError, ValueError):
+            return None
+        if time.time() - at > 45 * 60:
+            return None
+        return {"at": int(at), "by": cold.get("by") or ""}
+
     def public_state(state: SaunaState, sess: dict | None) -> dict:
         ready = hot_by(state)
         hot = is_hot(state)
+        you = (sess or {}).get("name") or ""
+        off = turns_off_at(state)
+        rate, n = rate_info(blob.doc.get("heat"))
         return {
             "on": state.on,
             "hot": hot,
@@ -515,7 +697,15 @@ def create_app(
             "door_open": state.door_open,
             "name": state.name,
             "backend": state.backend,
-            "you": (sess or {}).get("name") or "",
+            "you": you,
+            "by": st.get("turned_on_by") if state.on else None,
+            "off_at": int(off) if off else None,
+            "progress": heat_progress(state),
+            "session_id": st.get("session_token") if state.on else None,
+            "favorite_f": favorite_f(you),
+            "cold": cold_public(),
+            "heat_rate": rate,
+            "heat_samples": n,
             "min_f": wheel_limits_f()[0],
             "max_f": wheel_limits_f()[1],
             "session_min": s.session_min,
@@ -679,7 +869,14 @@ def create_app(
                 if on and before.on:
                     return public_state(before, sess)  # already on: don't restart anything
                 if on:
+                    st["session_token"] = None
+                    st["cold_sent"] = False
+                    st["ending_sent"] = False
+                    st["stall_sent"] = False
+                    st["hot_sent"] = False
+                    st["session_start_f"] = c_to_f(before.current_c)
                     st["turned_on_by"] = sess.get("name") or "Someone"
+                    st["session_dev"] = sess.get("dev") or ""
                 await client.set_active(did, on)
                 st["cache"] = None
                 # Give the heater a moment, then read the real state back.
@@ -694,14 +891,11 @@ def create_app(
                     if st["seen_on_since"] is None:
                         st["seen_on_since"] = time.time()
                     st["was_on"] = True
-                if on and state.on and not before.on:
                     asyncio.create_task(
                         notify(sess.get("name") or "Someone", hot_by(state), exclude_device=sess.get("dev"))
                     )
-                if on and not state.on:
-                    st["turned_on_by"] = None
-                if not on:
-                    st["turned_on_by"] = None
+                    await record_session(sess.get("name") or "Someone", state)
+                await note_state(state)
                 st["cache"] = (time.time(), state)
                 out = public_state(state, sess)
                 if state.on != on:
@@ -779,18 +973,44 @@ def create_app(
     sched_lock = asyncio.Lock()
     LATE_GRACE = 20 * 60  # start up to 20 min after the planned start; later = missed
 
-    async def scheduled_start(item: dict) -> None:
+    async def settle(item: dict, status: str, note: str) -> bool:
+        """Record how a schedule run ended. Weekly ones roll to next week and stay pending."""
+        now = time.time()
+        if item.get("repeat") == "weekly":
+            if status in ("missed", "failed"):
+                item["alert"] = status
+                item["alert_note"] = note
+            roll_weekly(item, s.tz, now)
+            await sched_store.put(item)
+            return status == "started"
+        item["status"] = status
+        item["note"] = note
+        item["updated_at"] = now
+        if status in ("missed", "failed"):
+            item["alert"] = status
+            item["alert_note"] = note
+        await sched_store.put(item)
+        return status == "started"
+
+    async def scheduled_start(item: dict) -> bool:
         """Start the sauna for a schedule. Reads the real state back."""
         target_c = clamp_target_c(item["target_f"])
         async with st["cmd_lock"]:
             did = await device_id()
             before = await client.get_state(did)
             if before.on:
-                item.update(status="skipped", note="Sauna was already on")
-                await sched_store.put(item)
-                return
+                await settle(item, "skipped", "Sauna was already on")
+                return False
             await client.set_target_c(did, target_c)
-            st["turned_on_by"] = "Schedule"
+            who = item.get("created_by") or "Schedule"
+            st["session_token"] = None
+            st["cold_sent"] = False
+            st["ending_sent"] = False
+            st["stall_sent"] = False
+            st["hot_sent"] = False
+            st["session_start_f"] = c_to_f(before.current_c)
+            st["turned_on_by"] = who
+            st["session_dev"] = item.get("created_dev") or ""
             await client.set_active(did, True)
             state = before
             for _ in range(4):
@@ -802,15 +1022,17 @@ def create_app(
         if state.on:
             st["seen_on_since"] = st["seen_on_since"] or time.time()
             st["was_on"] = True
-            item.update(status="started", note="")
-            await sched_store.put(item)
+            await record_session(who, state)
+            await note_state(state)
+            st["cache"] = (time.time(), state)
+            await settle(item, "started", "")
             log.info("schedule %s started the sauna", item["id"])
             asyncio.create_task(notify_scheduled(item, state))
-        else:
-            st["turned_on_by"] = None
-            item.update(status="failed", note="The sauna didn't turn on")
-            await sched_store.put(item)
-            log.warning("schedule %s: sauna didn't turn on", item["id"])
+            return True
+        st["turned_on_by"] = None
+        await settle(item, "failed", "The sauna didn't turn on")
+        log.warning("schedule %s: sauna didn't turn on", item["id"])
+        return False
 
     async def notify_scheduled(item: dict, state: SaunaState) -> None:
         if not s.push_enabled:
@@ -836,8 +1058,7 @@ def create_app(
                 now = time.time()
                 if item["status"] == "starting":
                     if now - float(item.get("starting_at") or now) > 300:
-                        item.update(status="failed", note="Interrupted while starting")
-                        await sched_store.put(item)
+                        await settle(item, "failed", "Interrupted while starting")
                     continue
                 try:
                     state = await read_state(max_age=30)
@@ -850,21 +1071,17 @@ def create_app(
                 if now < start_at:
                     continue
                 if state.on:
-                    item.update(status="skipped", note="Sauna was already on")
-                    await sched_store.put(item)
+                    await settle(item, "skipped", "Sauna was already on")
                     continue
                 if now > start_at + LATE_GRACE:
-                    item.update(status="missed", note="Too late to start")
-                    await sched_store.put(item)
+                    await settle(item, "missed", "Too late to start")
                     continue
-                item.update(status="starting", starting_at=now)
+                item.update(status="starting", starting_at=now, updated_at=now)
                 await sched_store.put(item)
                 try:
-                    await scheduled_start(item)
-                    started += item["status"] == "started"
+                    started += int(await scheduled_start(item))
                 except (HarviaError, httpx.HTTPError) as e:
-                    item.update(status="failed", note="Couldn't reach Harvia")
-                    await sched_store.put(item)
+                    await settle(item, "failed", "Couldn't reach Harvia")
                     log.warning("schedule %s failed: %s", item["id"], type(e).__name__)
         return {"checked": len(items), "started": started}
 
@@ -873,6 +1090,7 @@ def create_app(
         while True:
             try:
                 await run_due_schedules()
+                await run_notices()
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -889,6 +1107,9 @@ def create_app(
             "by": x.get("created_by") or "",
             "status": x.get("status"),
             "note": x.get("note") or "",
+            "repeat": x.get("repeat") or "",
+            "alert": x.get("alert") or "",
+            "alert_note": x.get("alert_note") or "",
         }
 
     @app.get("/api/schedules")
@@ -924,16 +1145,22 @@ def create_app(
             target_f = float(body.get("target_f"))
         except (TypeError, ValueError):
             raise HTTPException(400, "Pick a time and temperature")
+        repeat = "weekly" if body.get("repeat") == "weekly" else ""
         now = time.time()
+        if repeat == "weekly" and ready_at < now + 5 * 60:
+            tmp = {"ready_at": ready_at}
+            stamp_weekly(tmp, s.tz)
+            ready_at = next_weekly_ts(tmp["weekday"], tmp["hour"], tmp["minute"], s.tz, now)
         if ready_at < now + 5 * 60:
             return JSONResponse({"error": "Pick a time at least 5 minutes from now."}, status_code=400)
-        if ready_at > now + 7 * 86400:
+        horizon = 8 * 86400 if repeat == "weekly" else 7 * 86400
+        if ready_at > now + horizon:
             return JSONResponse({"error": "Pick a time within the next 7 days."}, status_code=400)
         target_f = c_to_f(clamp_target_c(target_f))
         items = await sched_store.list()
         if sum(1 for x in items if x.get("status") in ACTIVE) >= 10:
             return JSONResponse({"error": "Too many scheduled sessions."}, status_code=400)
-        item = new_schedule(ready_at, target_f, sess.get("name") or "", sess.get("dev") or "")
+        item = new_schedule(ready_at, target_f, sess.get("name") or "", sess.get("dev") or "", repeat, s.tz)
         await sched_store.put(item)
         return {"ok": True, "id": item["id"]}
 
@@ -944,8 +1171,199 @@ def create_app(
         if not item:
             raise HTTPException(404, "Not found")
         if item.get("status") in ACTIVE:
-            item.update(status="cancelled", note="")
+            item.update(status="cancelled", note="", alert="", alert_note="", updated_at=time.time())
             await sched_store.put(item)
+        return {"ok": True}
+
+    @app.post("/api/schedules/{sid}/edit")
+    async def edit_schedule(sid: str, request: Request):
+        require(request)
+        item = await sched_store.get(sid)
+        if not item:
+            raise HTTPException(404, "Not found")
+        if item.get("status") != "pending":
+            return JSONResponse({"error": "That schedule can't be edited now."}, status_code=400)
+        body = await request.json()
+        try:
+            ready_at = float(body.get("ready_at"))
+            target_f = float(body.get("target_f"))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Pick a time and temperature")
+        repeat = "weekly" if body.get("repeat") == "weekly" else ""
+        now = time.time()
+        if repeat == "weekly" and ready_at < now + 5 * 60:
+            tmp = {"ready_at": ready_at}
+            stamp_weekly(tmp, s.tz)
+            ready_at = next_weekly_ts(tmp["weekday"], tmp["hour"], tmp["minute"], s.tz, now)
+        if ready_at < now + 5 * 60:
+            return JSONResponse({"error": "Pick a time at least 5 minutes from now."}, status_code=400)
+        horizon = 8 * 86400 if repeat == "weekly" else 7 * 86400
+        if ready_at > now + horizon:
+            return JSONResponse({"error": "Pick a time within the next 7 days."}, status_code=400)
+        item["ready_at"] = ready_at
+        item["target_f"] = c_to_f(clamp_target_c(target_f))
+        item["repeat"] = repeat
+        item["updated_at"] = now
+        item["alert"] = ""
+        item["alert_note"] = ""
+        if repeat == "weekly":
+            stamp_weekly(item, s.tz)
+        else:
+            item.pop("weekday", None)
+            item.pop("hour", None)
+            item.pop("minute", None)
+        await sched_store.put(item)
+        return {"ok": True, "id": sid}
+
+    @app.post("/api/schedules/{sid}/ack")
+    async def ack_schedule(sid: str, request: Request):
+        require(request)
+        item = await sched_store.get(sid)
+        if not item:
+            raise HTTPException(404, "Not found")
+        item["alert"] = ""
+        item["alert_note"] = ""
+        item["updated_at"] = time.time()
+        await sched_store.put(item)
+        return {"ok": True}
+
+    async def run_notices() -> dict:
+        """10-minute warning, and a nudge if heat-up has stalled. Once per session."""
+        if not s.harvia_configured:
+            return {"notices": 0}
+        try:
+            state = await read_state(max_age=0)
+        except (HarviaError, httpx.HTTPError):
+            return {"notices": 0}
+        if not state.on:
+            return {"notices": 0}
+        sent = 0
+        off = turns_off_at(state)
+        now = time.time()
+        if off and 7 * 60 <= (off - now) <= 12 * 60 and not st.get("ending_sent"):
+            st["ending_sent"] = True
+            await push_body("Sauna turns off in about 10 minutes", "sauna-ending", None)
+            try:
+                await blob.mark_active(ending_sent=True)
+            except Exception:
+                pass
+            sent += 1
+        if not is_hot(state) and not st.get("stall_sent"):
+            start = session_start(state) or st.get("seen_on_since")
+            start_f = st.get("session_start_f")
+            cur_f = c_to_f(state.current_c)
+            tgt_f = c_to_f(state.target_c)
+            if start and start_f is not None and cur_f is not None and tgt_f is not None:
+                elapsed = (now - float(start)) / 60
+                expect = estimate_minutes(start_f, tgt_f) or s.session_min
+                rise = cur_f - float(start_f)
+                need = tgt_f - float(start_f)
+                if elapsed > float(expect) + 10 and need > 15 and rise < 0.25 * need:
+                    st["stall_sent"] = True
+                    await push_body(
+                        "The sauna has been heating a long time and isn't getting hot.",
+                        "sauna-stall",
+                        None,
+                    )
+                    try:
+                        await blob.mark_active(stall_sent=True)
+                    except Exception:
+                        pass
+                    sent += 1
+        return {"notices": sent}
+
+    def _ts(d: dict | None) -> float:
+        try:
+            return float((d or {}).get("updated_at") or (d or {}).get("at") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    async def merge_client_vault(incoming: dict) -> None:
+        if not isinstance(incoming, dict):
+            return
+        now = time.time()
+        client_sched = []
+        for raw in (incoming.get("schedules") or [])[:40]:
+            item = sanitize_schedule(raw, now)
+            if item:
+                client_sched.append(item)
+        merged_sched = merge_by_id(await sched_store.list(), client_sched, 40)
+        for item in merged_sched:
+            await sched_store.put(item)
+        client_sessions = []
+        for raw in (incoming.get("sessions") or [])[:200]:
+            item = sanitize_session(raw, now)
+            if item:
+                client_sessions.append(item)
+        client_heat = []
+        for raw in (incoming.get("heat") or [])[:80]:
+            item = sanitize_heat(raw)
+            if item:
+                client_heat.append(item)
+        raw_fav = incoming.get("favorites") if isinstance(incoming.get("favorites"), dict) else {}
+        async with blob.lock:
+            blob.doc["sessions"] = merge_by_id(list(blob.doc.get("sessions") or []), client_sessions, 200)
+            blob.doc["heat"] = merge_by_id(list(blob.doc.get("heat") or []), client_heat, 80)
+            blob.doc["favorites"] = merge_favorites(blob.doc.get("favorites") or {}, raw_fav)
+            incoming_active = incoming.get("active") if isinstance(incoming.get("active"), dict) else None
+            current_active = blob.doc.get("active") if isinstance(blob.doc.get("active"), dict) else None
+            if incoming_active and (current_active is None or _ts(incoming_active) >= _ts(current_active)):
+                blob.doc["active"] = incoming_active
+            if blob.doc.get("cold") is None and isinstance(incoming.get("cold"), dict):
+                blob.doc["cold"] = incoming["cold"]
+            await blob.write()
+
+    def session_public(x: dict) -> dict:
+        try:
+            at = int(float(x.get("at") or 0))
+        except (TypeError, ValueError):
+            at = 0
+        return {"id": x.get("id") or "", "by": x.get("by") or "", "at": at, "target_f": x.get("target_f")}
+
+    @app.get("/api/sessions")
+    async def list_sessions(request: Request):
+        require(request)
+        rows = [session_public(x) for x in blob.doc.get("sessions") or [] if isinstance(x, dict)]
+        rows.sort(key=lambda x: x["at"], reverse=True)
+        return {"sessions": rows[:100], "storage": blob.kind}
+
+    @app.get("/api/vault")
+    async def vault_get(request: Request):
+        require(request)
+        return {"vault": public_vault(blob.doc)}
+
+    @app.post("/api/vault")
+    async def vault_post(request: Request):
+        require(request)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        await merge_client_vault(body.get("vault") or {})
+        return {"vault": public_vault(blob.doc)}
+
+    @app.post("/api/favorite")
+    async def set_favorite(request: Request):
+        sess = require(request)
+        name = str(sess.get("name") or "").strip()
+        if not name:
+            raise HTTPException(400, "Pick who you are first")
+        body = await request.json()
+        if body.get("temp_f") is None:
+            await blob.clear_favorite(name)
+            return {"ok": True, "favorite_f": None}
+        try:
+            temp = float(body.get("temp_f"))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Bad temperature")
+        saved = c_to_f(clamp_target_c(temp))
+        await blob.set_favorite(name, saved)
+        return {"ok": True, "favorite_f": saved}
+
+    @app.post("/api/cold/dismiss")
+    async def dismiss_cold(request: Request):
+        require(request)
+        await blob.clear_cold()
         return {"ok": True}
 
     @app.api_route("/api/tick", methods=["GET", "POST"])
@@ -959,7 +1377,12 @@ def create_app(
         if not hmac.compare_digest(given.encode(), s.tick_secret.encode()):
             raise HTTPException(403, "Forbidden")
         result = await run_due_schedules()
-        return {"ok": True, **result}
+        try:
+            notices = await run_notices()
+        except Exception as e:
+            log.warning("notices failed: %s", type(e).__name__)
+            notices = {}
+        return {"ok": True, **result, **notices}
 
 
     app.state.sauna = st
@@ -967,7 +1390,9 @@ def create_app(
     app.state.client = client
     app.state.settings = s
     app.state.sched_store = sched_store
+    app.state.blob = blob
     app.state.run_due_schedules = run_due_schedules
+    app.state.run_notices = run_notices
     return app
 
 

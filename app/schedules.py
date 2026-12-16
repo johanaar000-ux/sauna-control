@@ -1,24 +1,67 @@
 """Scheduled sauna sessions.
 
 A schedule says: "be hot by <ready_at> at <target_f>". The server starts the
-heater early enough, using the heat-up estimate.
+heater early enough, using the heat-up estimate. repeat "weekly" keeps the
+same local weekday and time (SAUNA_TZ) and rolls forward after each run.
 
-Storage:
-- MemoryScheduleStore: lost when the service restarts or sleeps (Render free).
-- SupabaseScheduleStore: survives restarts (needs SUPABASE_URL + SUPABASE_SERVICE_KEY).
+Storage of the live app is the family notebook in persist.py (JSON file, phone
+copy, optional Supabase). MemoryScheduleStore and SupabaseScheduleStore remain
+for tests and the older per-table setup.
 """
 from __future__ import annotations
 
 import secrets
 import time
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import httpx
 
 ACTIVE = ("pending", "starting")
 
 
-def new_schedule(ready_at: float, target_f: int, by: str, dev: str) -> dict:
-    return {
+def stamp_weekly(item: dict, tz: str) -> None:
+    """Remember the local weekday and clock time of ready_at."""
+    d = datetime.fromtimestamp(float(item["ready_at"]), ZoneInfo(tz))
+    item["weekday"] = d.weekday()
+    item["hour"] = d.hour
+    item["minute"] = d.minute
+
+
+def next_weekly_ts(weekday: int, hour: int, minute: int, tz: str, after: float) -> float:
+    """Next occurrence of this local time, strictly after `after`."""
+    zone = ZoneInfo(tz)
+    start = datetime.fromtimestamp(after, zone)
+    for add in range(0, 14):
+        day = (start + timedelta(days=add)).date()
+        if day.weekday() != int(weekday):
+            continue
+        cand = datetime(day.year, day.month, day.day, int(hour), int(minute), tzinfo=zone)
+        if cand.timestamp() > after + 60:
+            return cand.timestamp()
+    return after + 7 * 86400
+
+
+def roll_weekly(item: dict, tz: str, after: float | None = None) -> dict:
+    """Move a weekly schedule to the following week and set it pending.
+
+    Heat-up starts before ready_at, so the occurrence we just ran may still be
+    a few minutes in the future. Skip that one and take the next week.
+    """
+    after = time.time() if after is None else after
+    if item.get("weekday") is None or item.get("hour") is None or item.get("minute") is None:
+        stamp_weekly(item, tz)
+    anchor = max(after, float(item.get("ready_at") or 0))
+    item["ready_at"] = next_weekly_ts(int(item["weekday"]), int(item["hour"]), int(item["minute"]), tz, anchor)
+    item["status"] = "pending"
+    item["note"] = ""
+    item.pop("starting_at", None)
+    item["updated_at"] = time.time()
+    return item
+
+
+def new_schedule(ready_at: float, target_f: int, by: str, dev: str, repeat: str = "", tz: str = "America/Los_Angeles") -> dict:
+    item = {
         "id": secrets.token_hex(6),
         "ready_at": float(ready_at),
         "target_f": int(target_f),
@@ -26,8 +69,15 @@ def new_schedule(ready_at: float, target_f: int, by: str, dev: str) -> dict:
         "created_dev": dev or "",
         "status": "pending",
         "note": "",
+        "repeat": "weekly" if repeat == "weekly" else "",
+        "alert": "",
+        "alert_note": "",
         "created_at": time.time(),
+        "updated_at": time.time(),
     }
+    if item["repeat"] == "weekly":
+        stamp_weekly(item, tz)
+    return item
 
 
 class MemoryScheduleStore:
