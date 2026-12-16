@@ -55,6 +55,8 @@ def make(monkeypatch, users=None, pin="2468"):
     monkeypatch.setenv("SAUNA_PIN", pin)
     monkeypatch.setenv("SAUNA_USERS", users or "")
     monkeypatch.setenv("SAUNA_MOCK", "0")
+    monkeypatch.setenv("HARVIA_USER", "test-user")
+    monkeypatch.setenv("HARVIA_PASS", "test-pass")
     monkeypatch.setattr(main.asyncio, "sleep", _fast_sleep)
     fake = FakeSauna()
     store = MemStore()
@@ -78,7 +80,7 @@ def login(c, pin="2468"):
 def test_health_and_page(monkeypatch):
     app, _, _ = make(monkeypatch)
     with TestClient(app) as c:
-        assert c.get("/health").json() == {"ok": True}
+        assert c.get("/health").json()["ok"] is True
         assert c.get("/").status_code == 200
         assert c.get("/sw.js").status_code == 200
         assert c.get("/manifest.webmanifest").status_code == 200
@@ -223,3 +225,31 @@ def test_push_subscribe_and_notify_excludes_sender(monkeypatch):
         import json
         body = json.loads([d for e, d in sent if e.endswith("dad")][0])["body"]
         assert body.startswith("Aaron is taking steam at ")
+
+
+def test_not_configured_without_harvia_login(monkeypatch):
+    monkeypatch.setenv("SAUNA_PIN", "2468")
+    monkeypatch.setenv("SAUNA_USERS", "")
+    monkeypatch.setenv("SAUNA_MOCK", "0")
+    monkeypatch.delenv("HARVIA_USER", raising=False)
+    monkeypatch.delenv("HARVIA_PASS", raising=False)
+    monkeypatch.setenv("HARVIA_BACKEND", "classic")
+    app = main.create_app(settings=main.Settings())
+    with TestClient(app) as c:
+        h = c.get("/health").json()
+        assert h["ok"] is True and h["harvia_login_set"] is False and h["backend"] == "classic"
+        assert c.get("/").status_code == 200
+        login(c)
+        r = c.get("/api/status")
+        assert r.status_code == 503 and "Not set up yet" in r.json()["error"]
+        assert app.state.client.prefer == "classic"
+
+
+def test_no_pin_reports_unconfigured(monkeypatch):
+    monkeypatch.setenv("SAUNA_PIN", "")
+    monkeypatch.setenv("SAUNA_USERS", "")
+    app = main.create_app(client=FakeSauna(), store=MemStore(), settings=main.Settings())
+    with TestClient(app) as c:
+        assert c.get("/api/me").json()["configured"] is False
+        r = c.post("/api/login", json={"pin": "1234"})
+        assert r.status_code == 503 and "No PIN" in r.json()["error"]

@@ -98,6 +98,10 @@ class Settings:
     def configured(self) -> bool:
         return bool(self.pin or self.users)
 
+    @property
+    def harvia_configured(self) -> bool:
+        return self.mock or bool(self.harvia_user and self.harvia_pass)
+
 
 # ---------------------------------------------------------------- PIN rate limiting
 class PinLimiter:
@@ -401,7 +405,12 @@ def create_app(client: Any = None, store: Any = None, settings: Settings | None 
     # ---------------- pages
     @app.get("/health")
     async def health():
-        return {"ok": True}
+        return {
+            "ok": True,
+            "pin_set": s.configured,
+            "harvia_login_set": s.harvia_configured,
+            "backend": "mock" if s.mock else s.backend,
+        }
 
     @app.get("/")
     async def index():
@@ -430,6 +439,7 @@ def create_app(client: Any = None, store: Any = None, settings: Settings | None 
             "push_enabled": s.push_enabled,
             "vapid_public": s.vapid_public if s.push_enabled else "",
             "configured": s.configured,
+            "harvia_configured": s.harvia_configured,
             "demo": s.mock,
         }
 
@@ -488,6 +498,11 @@ def create_app(client: Any = None, store: Any = None, settings: Settings | None 
     @app.get("/api/status")
     async def status(request: Request):
         sess = require(request)
+        if not s.harvia_configured:
+            return JSONResponse(
+                {"error": "Not set up yet: the MyHarvia login hasn't been added on the server."},
+                status_code=503,
+            )
         try:
             state = await read_state()
         except (HarviaError, httpx.HTTPError) as e:
@@ -501,6 +516,12 @@ def create_app(client: Any = None, store: Any = None, settings: Settings | None 
         on = bool(body.get("on"))
         if on and body.get("confirm") is not True:
             raise HTTPException(400, "Confirm before turning on")
+        if not s.harvia_configured:
+            return JSONResponse(
+                {"error": "Not set up yet: the MyHarvia login hasn't been added on the server."},
+                status_code=503,
+            )
+
         async with st["cmd_lock"]:
             try:
                 did = await device_id()
@@ -552,6 +573,12 @@ def create_app(client: Any = None, store: Any = None, settings: Settings | None 
             temp_f = float(body.get("temp_f"))
         except (TypeError, ValueError):
             raise HTTPException(400, "Bad temperature")
+        if not s.harvia_configured:
+            return JSONResponse(
+                {"error": "Not set up yet: the MyHarvia login hasn't been added on the server."},
+                status_code=503,
+            )
+
         c = clamp_target_c(temp_f)
         async with st["cmd_lock"]:
             try:

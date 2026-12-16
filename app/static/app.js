@@ -33,7 +33,11 @@
     if ("serviceWorker" in navigator) {
       navigator.serviceWorker.register("/sw.js").catch(() => {});
     }
-    if (!me.signed_in) { show("login"); return; }
+    if (!me.signed_in) {
+      show("login");
+      if (me.configured === false) $("loginMsg").textContent = "Not set up yet: no PIN has been added on the server.";
+      return;
+    }
     if (!me.name && !me.per_person_pins) { buildWho(); show("who"); return; }
     enterMain();
   }

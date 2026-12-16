@@ -438,6 +438,7 @@ class AutoClient:
         self.prefer = prefer
         order = {
             "xenio": [XenioClient],
+            "classic": [XenioClient],  # "MyHarvia for Xenio"
             "fenix": [FenixClient],
         }.get(prefer, [XenioClient, FenixClient])
         self._candidates = [c(username, password, http) for c in order]
