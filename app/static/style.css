@@ -81,10 +81,29 @@ header { width: 100%; display: flex; justify-content: space-between; align-items
 
 .sched { width: 100%; margin-top: 22px; background: var(--card); border-radius: 16px; padding: 12px 14px; }
 .schedHead { display: flex; justify-content: space-between; align-items: center; font-size: 17px; font-weight: 500; }
-.schedForm { display: grid; grid-template-columns: auto 1fr; gap: 10px 12px; align-items: center; margin-top: 12px; text-align: left; }
-.schedForm input, .schedForm select { font-size: 17px; padding: 10px; text-align: left; color-scheme: dark; }
-.schedForm select { border-radius: 12px; border: 1px solid var(--line); background: var(--bg); color: var(--text); width: 100%; }
-.schedForm p, .schedForm .row, .schedForm .msg { grid-column: 1 / -1; margin: 0; }
+.schedForm { margin-top: 14px; text-align: center; }
+.bigLabel { font-size: 22px; font-weight: 600; color: var(--muted); letter-spacing: .02em; }
+.schedBig { font-size: 34px; font-weight: 700; margin: 2px 0 12px; font-variant-numeric: tabular-nums; }
+.chips { display: flex; gap: 8px; justify-content: center; margin-bottom: 8px; }
+.chip { position: relative; padding: 9px 14px; border-radius: 999px; background: var(--bg); color: var(--text);
+  border: 1px solid var(--line); font-size: 16px; cursor: pointer; overflow: hidden; }
+.chip.on { background: var(--accent); color: #111; border-color: var(--accent); font-weight: 600; }
+.chip input[type=date] { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; }
+.timeWheels { --item: 44px; position: relative; display: flex; justify-content: center; align-items: stretch;
+  height: calc(var(--item) * 3); max-width: 280px; margin: 4px auto 10px; }
+.timeWheels .wheel { padding: var(--item) 0; flex: 0 0 64px; }
+.timeWheels .wheel .it { font-size: 24px; }
+.timeWheels .wheel .it.sel { font-size: 30px; }
+.timeWheels .wheelBand { top: var(--item); }
+.timeWheels .fade { height: var(--item); }
+.timeWheels .fade.top { background: linear-gradient(var(--card), transparent); }
+.timeWheels .fade.bottom { background: linear-gradient(transparent, var(--card)); }
+.twColon { align-self: center; font-size: 28px; font-weight: 600; z-index: 2; margin: 0 -4px; }
+#twAp { flex-basis: 70px; }
+.schedTargetRow { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 6px 0 10px; }
+.schedTargetRow select { font-size: 20px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--line);
+  background: var(--bg); color: var(--text); color-scheme: dark; }
+.schedSummary { font-size: 17px; margin: 4px 0 12px; min-height: 22px; }
 .schedForm .row { max-width: none; }
 .schedForm .row button { flex: 1; }
 .schedList { list-style: none; padding: 0; margin: 8px 0 0; }
@@ -93,3 +112,10 @@ header { width: 100%; display: flex; justify-content: space-between; align-items
 .schedList button { padding: 6px 12px; font-size: 14px; }
 #schedNote { margin: 6px 0 0; text-align: center; }
 #schedNote:empty { display: none; }
+
+.schedList li .big { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.schedList li .big .lbl { font-weight: 500; color: var(--muted); font-size: 18px; }
+.schedList li .sub { margin-top: 2px; }
+.schedList li .big { white-space: nowrap; font-size: 21px; }
+.schedList li .big .lbl { font-size: 16px; }
+.schedSummary { white-space: nowrap; font-size: 16px; }

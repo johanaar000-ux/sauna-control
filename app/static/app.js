@@ -230,16 +230,133 @@
   // ---------------- schedule
   let schedules = null;
   const pad = (n) => String(n).padStart(2, "0");
-  function localInputValue(d) {
-    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + "T" + pad(d.getHours()) + ":" + pad(d.getMinutes());
+  // Picker state
+  const pick = { dayOffset: 0, date: null, h12: 7, min: 0, ap: "PM" };
+  const tw = {}; // id -> {values, index}
+
+  function fmtClock(d) {
+    return d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  }
+  function sameDay(a, b) { return a.toDateString() === b.toDateString(); }
+  function dayWord(d, now) {
+    const today = now || new Date();
+    const tomorrow = new Date(today.getTime() + 864e5);
+    if (sameDay(d, today)) return "Today";
+    if (sameDay(d, tomorrow)) return "Tomorrow";
+    return d.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" });
   }
   function dayTime(epoch) {
     const d = new Date(epoch * 1000);
-    const today = new Date(); const tomorrow = new Date(Date.now() + 864e5);
-    const same = (a, b) => a.toDateString() === b.toDateString();
-    const day = same(d, today) ? "" : same(d, tomorrow) ? "Tomorrow " : d.toLocaleDateString([], { weekday: "short" }) + " ";
-    return day + fmtTime(epoch);
+    const w = dayWord(d);
+    return (w === "Today" ? "" : w + " ") + fmtClock(d);
   }
+  function serverNow() { return new Date(Date.now() + clockSkew * 1000); }
+
+  function pickedDate() {
+    const base = serverNow();
+    let d;
+    if (pick.date) {
+      const [y, m, dd] = pick.date.split("-").map(Number);
+      d = new Date(y, m - 1, dd);
+    } else {
+      d = new Date(base.getFullYear(), base.getMonth(), base.getDate() + pick.dayOffset);
+    }
+    let h = pick.h12 % 12;
+    if (pick.ap === "PM") h += 12;
+    d.setHours(h, pick.min, 0, 0);
+    return d;
+  }
+
+  // Same rule as the server: 60 min from ~70 F, proportional to the gap.
+  function heatupMin(curF, targetF) {
+    if (targetF == null) return 60;
+    if (curF == null) return 60;
+    const full = Math.max(targetF - 70, 20);
+    const gap = targetF - curF;
+    if (gap <= 0) return 0;
+    return Math.max(0, Math.min(90, 60 * gap / full));
+  }
+
+  function buildTimeWheel(id, values, fmt) {
+    const w = $(id);
+    w.innerHTML = "";
+    values.forEach((v, i) => {
+      const d = document.createElement("div");
+      d.className = "it"; d.textContent = fmt(v); d.dataset.i = i;
+      w.appendChild(d);
+    });
+    tw[id] = { values, index: 0 };
+    let timer = null;
+    const h = () => w.querySelector(".it")?.offsetHeight || 44;
+    const mark = (i) => {
+      const items = w.children;
+      if (items[tw[id].index]) items[tw[id].index].classList.remove("sel");
+      if (items[i]) items[i].classList.add("sel");
+      tw[id].index = i;
+    };
+    w.addEventListener("scroll", () => {
+      mark(Math.max(0, Math.min(values.length - 1, Math.round(w.scrollTop / h()))));
+      clearTimeout(timer);
+      timer = setTimeout(() => { readTimeWheels(); updateSchedPreview(); }, 160);
+    }, { passive: true });
+    w.addEventListener("click", (e) => {
+      const it = e.target.closest(".it");
+      if (it) w.scrollTo({ top: Number(it.dataset.i) * h(), behavior: "smooth" });
+    });
+    tw[id].set = (v) => {
+      const i = Math.max(0, values.indexOf(v));
+      w.scrollTop = i * h();
+      mark(i);
+    };
+  }
+  function readTimeWheels() {
+    pick.h12 = tw.twHour.values[tw.twHour.index];
+    pick.min = tw.twMin.values[tw.twMin.index];
+    pick.ap = tw.twAp.values[tw.twAp.index];
+  }
+  function initTimeWheels() {
+    if (tw.twHour) return;
+    buildTimeWheel("twHour", [12, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], (v) => String(v));
+    buildTimeWheel("twMin", Array.from({ length: 12 }, (_, i) => i * 5), pad);
+    buildTimeWheel("twAp", ["AM", "PM"], (v) => v);
+  }
+
+  function renderDayChips() {
+    const now = serverNow();
+    document.querySelectorAll("#schedDays .chip[data-day]").forEach((c) => {
+      c.classList.toggle("on", !pick.date && Number(c.dataset.day) === pick.dayOffset);
+    });
+    const chip = $("schedDateChip");
+    chip.classList.toggle("on", !!pick.date);
+    if (pick.date) {
+      const [y, m, d] = pick.date.split("-").map(Number);
+      $("schedDateLabel").textContent = dayWord(new Date(y, m - 1, d), now);
+    } else $("schedDateLabel").textContent = "Pick date";
+  }
+
+  function updateSchedPreview() {
+    renderDayChips();
+    const d = pickedDate();
+    const now = serverNow();
+    $("schedBig").textContent = dayWord(d, now) + " " + fmtClock(d);
+    const ready = d.getTime() / 1000;
+    const target = Number($("schedTemp").value) || (status && status.target_f) || 171;
+    const cur = (schedules && schedules.current_f != null) ? schedules.current_f : (status ? status.current_f : null);
+    const start = new Date((ready - heatupMin(cur, target) * 60) * 1000);
+    const sum = $("schedSummary");
+    const msg = $("schedMsg");
+    if (ready < now.getTime() / 1000 + 5 * 60) {
+      sum.textContent = "";
+      msg.textContent = "That time has passed. Pick a later time.";
+      $("schedSaveBtn").disabled = true;
+      return;
+    }
+    $("schedSaveBtn").disabled = false;
+    msg.textContent = "";
+    const startTxt = start <= now ? "starts now" : "starts about " + (sameDay(start, d) ? "" : dayWord(start, now) + " ") + fmtClock(start);
+    sum.textContent = "Hot by " + (dayWord(d, now) === "Today" ? "" : dayWord(d, now) + " ") + fmtClock(d) + " · " + startTxt;
+  }
+
   function fillSchedTemps() {
     const sel = $("schedTemp");
     if (!wheelValues.length || sel.options.length === wheelValues.length) return;
@@ -265,7 +382,7 @@
     for (const x of schedules.upcoming) {
       const li = document.createElement("li");
       const left = document.createElement("div");
-      left.innerHTML = "Hot by <b></b><span class=\"sub\"></span>";
+      left.innerHTML = "<div class=\"big\"><span class=\"lbl\">Hot by</span> <b></b></div><span class=\"sub\"></span>";
       left.querySelector("b").textContent = dayTime(x.ready_at);
       left.querySelector(".sub").textContent = x.target_f + "°F · starts about " + fmtTime(x.start_at) + (x.by ? " · " + x.by : "");
       const b = document.createElement("button");
@@ -285,24 +402,51 @@
       li.textContent = dayTime(x.ready_at) + ": " + (x.note || x.status);
       ul.appendChild(li);
     }
-    $("schedNote").textContent = schedules.storage === "memory" && schedules.upcoming.length
-      ? "" : "";
   }
+  document.querySelectorAll("#schedDays .chip[data-day]").forEach((c) => {
+    c.onclick = () => { pick.date = null; pick.dayOffset = Number(c.dataset.day); updateSchedPreview(); };
+  });
+  $("schedDate").onchange = () => {
+    const v = $("schedDate").value;
+    if (!v) return;
+    const now = serverNow();
+    const [y, m, d] = v.split("-").map(Number);
+    const chosen = new Date(y, m - 1, d);
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const diff = Math.round((chosen - today) / 864e5);
+    if (diff === 0 || diff === 1) { pick.date = null; pick.dayOffset = diff; }
+    else pick.date = v;
+    updateSchedPreview();
+  };
+  $("schedTemp").onchange = updateSchedPreview;
+
   $("schedAddBtn").onclick = () => {
     fillSchedTemps();
-    const d = new Date(Date.now() + 2 * 3600e3);
-    d.setMinutes(Math.ceil(d.getMinutes() / 5) * 5, 0, 0);
-    $("schedTime").value = localInputValue(d);
-    $("schedTime").min = localInputValue(new Date(Date.now() + 10 * 60e3));
-    $("schedMsg").textContent = "";
-    $("schedHint").textContent = "The sauna turns on early so it's hot by this time.";
     $("schedForm").classList.remove("hidden");
+    initTimeWheels();
+    // Default: about 2 hours from now, rounded up to 5 minutes.
+    const d = new Date(serverNow().getTime() + 2 * 3600e3);
+    d.setMinutes(Math.ceil(d.getMinutes() / 5) * 5, 0, 0);
+    const now = serverNow();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    pick.date = null;
+    pick.dayOffset = sameDay(d, today) ? 0 : 1;
+    const h = d.getHours();
+    pick.ap = h >= 12 ? "PM" : "AM";
+    pick.h12 = h % 12 === 0 ? 12 : h % 12;
+    pick.min = d.getMinutes();
+    tw.twHour.set(pick.h12); tw.twMin.set(pick.min); tw.twAp.set(pick.ap);
+    const iso = (x) => x.getFullYear() + "-" + pad(x.getMonth() + 1) + "-" + pad(x.getDate());
+    $("schedDate").min = iso(today);
+    $("schedDate").max = iso(new Date(today.getTime() + 7 * 864e5));
+    $("schedDate").value = "";
+    $("schedMsg").textContent = "";
+    updateSchedPreview();
   };
   $("schedCancelBtn").onclick = () => $("schedForm").classList.add("hidden");
   $("schedSaveBtn").onclick = async () => {
-    const v = $("schedTime").value;
-    if (!v) { $("schedMsg").textContent = "Pick a time."; return; }
-    const ready = new Date(v).getTime() / 1000;
+    readTimeWheels();
+    const ready = pickedDate().getTime() / 1000;
     $("schedSaveBtn").disabled = true;
     const r = await api("/api/schedules", { method: "POST", headers: H,
       body: JSON.stringify({ ready_at: ready, target_f: Number($("schedTemp").value) }) });

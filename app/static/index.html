@@ -76,11 +76,28 @@
         <button id="schedAddBtn" class="secondary small-btn" type="button">+ Add</button>
       </div>
       <div id="schedForm" class="schedForm hidden">
-        <label class="small muted" for="schedTime">Hot by</label>
-        <input id="schedTime" type="datetime-local">
-        <label class="small muted" for="schedTemp">Target</label>
-        <select id="schedTemp"></select>
-        <p class="small muted" id="schedHint"></p>
+        <div class="bigLabel">Hot by</div>
+        <div id="schedBig" class="schedBig" aria-live="polite"></div>
+        <div id="schedDays" class="chips" role="radiogroup" aria-label="Day">
+          <button type="button" class="chip" data-day="0">Today</button>
+          <button type="button" class="chip" data-day="1">Tomorrow</button>
+          <label class="chip" id="schedDateChip"><span id="schedDateLabel">Pick date</span>
+            <input id="schedDate" type="date" aria-label="Pick a date"></label>
+        </div>
+        <div class="timeWheels" aria-label="Time">
+          <div class="wheelBand"></div>
+          <div id="twHour" class="wheel tw" role="listbox" aria-label="Hour"></div>
+          <div class="twColon">:</div>
+          <div id="twMin" class="wheel tw" role="listbox" aria-label="Minute"></div>
+          <div id="twAp" class="wheel tw" role="listbox" aria-label="AM or PM"></div>
+          <div class="fade top"></div>
+          <div class="fade bottom"></div>
+        </div>
+        <div class="schedTargetRow">
+          <span class="muted">Target</span>
+          <select id="schedTemp"></select>
+        </div>
+        <p id="schedSummary" class="schedSummary"></p>
         <div class="row">
           <button id="schedCancelBtn" class="secondary" type="button">Cancel</button>
           <button id="schedSaveBtn" class="primary" type="button">Save</button>
