@@ -10,6 +10,8 @@
   let refreshTries = 0;
   let editingId = null;
   let sessions = [];
+  let boards = null;
+  let boardPeriod = "week";
   const VAULT_KEY = "saunaVault";
   const SCREEN_KEY = "saunaLast";
 
@@ -23,7 +25,7 @@
       if (hadController) location.reload();
     });
     navigator.serviceWorker.addEventListener("message", (event) => {
-      if (!event.data || event.data.type !== "shell-updated") return;
+      if (!event.data || (event.data.type !== "shell-updated" && event.data.type !== "shell-reset")) return;
       const k = "saunaShellReload";
       const last = Number(sessionStorage.getItem(k) || 0);
       if (Date.now() - last < 10000) return;
@@ -189,6 +191,7 @@
     const r = await api("/api/login", { method: "POST", headers: H, body: JSON.stringify({ pin }) });
     $("pin").value = "";
     if (!r.ok) { $("loginMsg").textContent = r.data.error || "Wrong PIN"; return; }
+    if (r.data.ui === "legacy") { location.replace("/"); return; }
     await boot();
   }
   $("pinBtn").onclick = doLogin;
@@ -210,8 +213,10 @@
     if (r.ok) {
       me.name = r.data.name;
       try { localStorage.setItem("saunaName", me.name); } catch (e) {}
+      if (r.data.ui === "legacy") { location.replace("/"); return; }
       $("switchWho").classList.add("hidden");
       enterMain();
+      maybeWelcome();
     }
   }
   $("whoOtherBtn").onclick = () => { const v = $("whoOther").value.trim(); if (v) pickName(v); };
@@ -246,6 +251,7 @@
   // ---------------- main
   function enterMain() {
     show("main");
+    maybeWelcome();
     showTab("sauna");
     $("whoami").textContent = greeting(me.name || "");
     $("whoami").classList.toggle("locked", !!(me && me.per_person_pins));
@@ -256,6 +262,7 @@
       await refresh();
       await loadSchedules();
       setupPush();
+      showInstall();
       loadSessions();
     })();
   }
@@ -373,11 +380,24 @@
     });
   }
 
-  function itemH() { return $("wheel").querySelector(".it")?.offsetHeight || 52; }
+  function itemH() { return $("wheel").querySelector(".it")?.getBoundingClientRect().height || 36; }
 
   function nearestIndex() {
     const w = $("wheel");
-    return Math.max(0, Math.min(wheelValues.length - 1, Math.round(w.scrollTop / itemH())));
+    const h = itemH();
+    if (!h) return 0;
+    const i = Math.round(w.scrollTop / h);
+    return Math.max(0, Math.min(wheelValues.length - 1, i));
+  }
+
+  function snapWheel() {
+    const w = $("wheel");
+    const h = itemH();
+    if (!h) return nearestIndex();
+    const i = nearestIndex();
+    const top = i * h;
+    if (Math.abs(w.scrollTop - top) > 1) w.scrollTo({ top, behavior: "auto" });
+    return i;
   }
 
   function markSel(i) {
@@ -397,9 +417,11 @@
 
   function onScrollEnd() {
     if ($("main").classList.contains("stale")) return;
-    const i = nearestIndex();
+    const prev = wheelIndex;
+    const i = snapWheel();
     markSel(i);
     userScrolling = false;
+    if (i !== prev) buzz(12);
     const f = wheelValues[i];
     if (status && status.target_f != null && Math.abs(f - status.target_f) < 1) return;
     pendingTarget = f;
@@ -411,8 +433,12 @@
     userScrolling = true;
     markSel(nearestIndex());
     clearTimeout(scrollTimer);
-    scrollTimer = setTimeout(onScrollEnd, 180);
+    scrollTimer = setTimeout(onScrollEnd, 140);
   }, { passive: true });
+  $("wheel").addEventListener("scrollend", () => {
+    clearTimeout(scrollTimer);
+    onScrollEnd();
+  });
   $("wheel").addEventListener("click", (e) => {
     const it = e.target.closest(".it");
     if (it) $("wheel").scrollTo({ top: Number(it.dataset.i) * itemH(), behavior: "smooth" });
@@ -466,6 +492,7 @@
     const r = await api("/api/sessions");
     if (!r.ok) return;
     sessions = r.data.sessions || [];
+    boards = r.data.leaderboard || null;
     renderSessions();
     renderFamily();
   }
@@ -485,64 +512,82 @@
       ul.appendChild(li);
     }
   }
-  function dayKey(ms) {
-    const d = new Date(ms);
-    return d.getFullYear() + "-" + d.getMonth() + "-" + d.getDate();
+  const CROWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 16.5 6.2 8.2l3.6 3.2L12 6l2.2 5.4 3.6-3.2L20 16.5H4zm0 2.2h16v1.6H4z"/></svg>';
+  const TONES = ["#3a3a3c", "#3d2a22", "#243044", "#2c3330", "#3a2c38"];
+  function tone(name) {
+    let h = 0;
+    for (const ch of name) h = (h + ch.charCodeAt(0)) % TONES.length;
+    return TONES[h];
   }
-  function tally(list) {
-    const counts = {};
-    for (const s of list) {
-      const n = s.by || "Someone";
-      counts[n] = (counts[n] || 0) + 1;
-    }
-    return Object.entries(counts).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  }
-  function streak(name) {
-    const days = new Set();
-    for (const s of sessions) {
-      if ((s.by || "Someone") !== name) continue;
-      days.add(dayKey(s.at * 1000));
-    }
-    let cursor = new Date();
-    cursor.setHours(0, 0, 0, 0);
-    if (!days.has(dayKey(cursor.getTime()))) cursor.setDate(cursor.getDate() - 1);
-    let n = 0;
-    while (days.has(dayKey(cursor.getTime()))) {
-      n += 1;
-      cursor.setDate(cursor.getDate() - 1);
-    }
-    return n;
+  function formatMinutes(mins) {
+    const n = Math.round(Number(mins) || 0);
+    if (n <= 0) return "";
+    if (n < 60) return n + " min";
+    const h = Math.floor(n / 60);
+    const m = n % 60;
+    return m ? h + "h " + m + "m" : h + "h";
   }
   function renderFamily() {
-    const now = new Date();
-    const weekCut = now.getTime() - 7 * 864e5;
-    const week = sessions.filter((s) => s.at * 1000 >= weekCut);
-    const month = sessions.filter((s) => {
-      const d = new Date(s.at * 1000);
-      return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
+    const board = boards && boards[boardPeriod];
+    const note = $("boardNote");
+    const hi = $("boardHighlight");
+    const list = $("boardList");
+    document.querySelectorAll("#boardSeg button").forEach((b) => {
+      const on = b.dataset.range === boardPeriod;
+      b.classList.toggle("on", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
     });
-    const fmt = (rows) => rows.length ? rows.map(([n, c]) => n + " " + c).join(", ") : "No sessions yet";
-    $("boardWeek").textContent = "This week: " + fmt(tally(week));
-    $("boardMonth").textContent = "This month: " + fmt(tally(month));
-    const names = [...new Set(sessions.map((s) => s.by || "Someone"))];
-    const bits = names.map((n) => ({ n, s: streak(n) })).filter((x) => x.s >= 2);
-    $("streaks").textContent = bits.length ? bits.map((x) => x.n + " · " + x.s + "-day streak").join("\n") : "";
-    const monthName = now.toLocaleDateString([], { month: "long" });
-    if (!month.length) {
-      $("monthReview").textContent = monthName + " is quiet so far.";
+    if (!board) {
+      note.textContent = "";
+      hi.textContent = "";
+      list.innerHTML = "";
       return;
     }
-    const top = tally(month)[0];
-    const temps = {};
-    for (const s of month) {
-      if (s.target_f == null) continue;
-      temps[s.target_f] = (temps[s.target_f] || 0) + 1;
+    note.textContent = board.quiet ? (board.note || "") : "";
+    hi.textContent = !board.quiet && board.highlight ? board.highlight.text : "";
+    list.innerHTML = "";
+    for (const row of board.rows || []) {
+      const li = document.createElement("li");
+      li.className = "lb" + (row.you ? " you" : "") + (row.count ? "" : " zero");
+      const rank = document.createElement("div");
+      rank.className = "rank" + (row.medal ? " " + row.medal : "");
+      if (row.medal === "gold") {
+        rank.innerHTML = CROWN;
+        rank.setAttribute("aria-label", "1");
+      } else rank.textContent = String(row.rank);
+      const avatar = document.createElement("div");
+      avatar.className = "avatar";
+      avatar.textContent = (row.name || "?").slice(0, 1).toUpperCase();
+      if (!row.you) avatar.style.background = tone(row.name || "");
+      const mid = document.createElement("div");
+      mid.className = "mid";
+      const who = document.createElement("div");
+      who.className = "who";
+      who.textContent = row.name || "Someone";
+      mid.appendChild(who);
+      const subText = row.streak >= 2
+        ? row.streak + "-day streak"
+        : formatMinutes(row.minutes);
+      if (subText) {
+        const sub = document.createElement("div");
+        sub.className = "sub";
+        sub.textContent = subText;
+        mid.appendChild(sub);
+      }
+      const count = document.createElement("div");
+      count.className = "count";
+      count.textContent = String(row.count);
+      li.append(rank, avatar, mid, count);
+      list.appendChild(li);
     }
-    const usual = Object.entries(temps).sort((a, b) => b[1] - a[1])[0];
-    let line = monthName + " · " + month.length + " session" + (month.length === 1 ? "" : "s") + ". Most steam: " + top[0] + ".";
-    if (usual) line += " Usual target " + usual[0] + "°F.";
-    $("monthReview").textContent = line;
   }
+  document.querySelectorAll("#boardSeg button").forEach((b) => {
+    b.onclick = () => {
+      boardPeriod = b.dataset.range;
+      buzz(8);
+      renderFamily();
+    };
+  });
 
   // ---------------- schedule
   let schedules = null;
@@ -622,11 +667,20 @@
       if (items[i]) items[i].classList.add("sel");
       tw[id].index = i;
     };
+    const settle = () => {
+      const i = Math.max(0, Math.min(values.length - 1, Math.round(w.scrollTop / h())));
+      const top = i * h();
+      if (Math.abs(w.scrollTop - top) > 1) w.scrollTo({ top, behavior: "auto" });
+      mark(i);
+      readTimeWheels();
+      updateSchedPreview();
+    };
     w.addEventListener("scroll", () => {
       mark(Math.max(0, Math.min(values.length - 1, Math.round(w.scrollTop / h()))));
       clearTimeout(timer);
-      timer = setTimeout(() => { readTimeWheels(); updateSchedPreview(); }, 160);
+      timer = setTimeout(settle, 140);
     }, { passive: true });
+    w.addEventListener("scrollend", () => { clearTimeout(timer); settle(); });
     w.addEventListener("click", (e) => {
       const it = e.target.closest(".it");
       if (it) w.scrollTo({ top: Number(it.dataset.i) * h(), behavior: "smooth" });
@@ -882,6 +936,7 @@
       rememberScreen();
       msg(r.data.warning || "");
       if (on && !r.data.warning && !r.data.hot) playPuff();
+      buzz(on ? 20 : 12);
       pullVault();
       loadSessions();
     } else msg(r.data.error || r.data.detail || "Something went wrong.");
@@ -935,9 +990,54 @@
     if (ev.detail === "cold") openCold();
   });
 
-  // ---------------- push notifications
+  function buzz(ms) {
+    try { if (navigator.vibrate) navigator.vibrate(ms || 10); } catch (e) {}
+  }
+
+  // ---------------- install + push
   const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  const standalone = window.navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
+  let deferredInstall = null;
+  function isStandalone() {
+    return window.navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
+  }
+  function showInstall() {
+    const box = $("installBox");
+    const btn = $("installBtn");
+    const text = $("installText");
+    if (!$("main") || $("main").classList.contains("hidden") || isStandalone()) {
+      box.classList.add("hidden");
+      return;
+    }
+    if (isIOS) {
+      text.textContent = "For notices: Share, then Add to Home Screen.";
+      btn.classList.add("hidden");
+      box.classList.remove("hidden");
+      return;
+    }
+    if (deferredInstall) {
+      text.textContent = "Add Sauna to your home screen.";
+      btn.classList.remove("hidden");
+      box.classList.remove("hidden");
+      return;
+    }
+    box.classList.add("hidden");
+  }
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstall = e;
+    showInstall();
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstall = null;
+    $("installBox").classList.add("hidden");
+  });
+  $("installBtn").onclick = async () => {
+    if (!deferredInstall) return;
+    deferredInstall.prompt();
+    try { await deferredInstall.userChoice; } catch (e) {}
+    deferredInstall = null;
+    showInstall();
+  };
 
   function b64ToU8(b64) {
     const pad = "=".repeat((4 - (b64.length % 4)) % 4);
@@ -948,13 +1048,10 @@
   async function setupPush() {
     const box = $("pushBox"), text = $("pushText"), btn = $("pushBtn");
     box.classList.add("hidden");
+    showInstall();
     if (!me.push_enabled) return;
-    if (isIOS && !standalone) {
-      text.textContent = "To get a notice when someone turns the sauna on: tap Share, then “Add to Home Screen”, and open Sauna from that icon. Needs iPhone iOS 16.4 or newer.";
-      btn.classList.add("hidden");
-      box.classList.remove("hidden");
-      return;
-    }
+    const standalone = isStandalone();
+    if (isIOS && !standalone) return;
     if (!("Notification" in window) || !("serviceWorker" in navigator) || !("PushManager" in window)) return;
     if (Notification.permission === "denied") return;
     const reg = await navigator.serviceWorker.ready;
@@ -979,6 +1076,19 @@
   async function saveSub(sub) {
     await api("/api/push/subscribe", { method: "POST", headers: H, body: JSON.stringify({ subscription: sub.toJSON() }) });
   }
+
+  function maybeWelcome() {
+    const el = $("xmas");
+    if (!el || !me || !me.revealed || !me.name) return;
+    const key = "saunaXmas:" + me.name.toLowerCase();
+    try { if (localStorage.getItem(key) === "1") return; } catch (e) { return; }
+    el.classList.remove("hidden");
+  }
+  $("xmasOk").onclick = () => {
+    const name = (me && me.name) || "";
+    try { if (name) localStorage.setItem("saunaXmas:" + name.toLowerCase(), "1"); } catch (e) {}
+    $("xmas").classList.add("hidden");
+  };
 
   paintCache();
   boot();

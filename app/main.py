@@ -54,6 +54,8 @@ class FreshStatic(StaticFiles):
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from .heat import heatup_minutes
+from .gift import gift_revealed, new_ui_for, push_audience
+from .leaderboard import all_boards
 from .learn import blend_heatup, rate_info
 from .persist import (
     PushView,
@@ -493,6 +495,12 @@ def create_app(
             return
         st["cold_sent"] = True
         started = st.get("seen_on_since")
+        sid = st.get("session_token")
+        if sid and started:
+            try:
+                await blob.stamp_session_minutes(sid, (time.time() - float(started)) / 60)
+            except Exception as e:
+                log.warning("session minutes save failed: %s", type(e).__name__)
         long_enough = bool(started) and time.time() - float(started) >= 120
         hot_already = bool(st.get("hot_sent"))
         try:
@@ -617,6 +625,11 @@ def create_app(
     async def send_push(subs: list[dict], payload: str) -> None:
         from pywebpush import WebPushException, webpush
 
+        try:
+            tag = str(json.loads(payload).get("tag") or "")
+        except Exception:
+            tag = ""
+        subs = push_audience(subs, tag)
         for sub in subs:
             info = {k: v for k, v in sub.items() if not k.startswith("_")}
             try:
@@ -754,19 +767,40 @@ def create_app(
             "backend": "mock" if s.mock else s.backend,
         }
 
+    UI_COOKIE = "sauna_ui"
+
+    def apply_ui_cookie(resp: Response, new: bool) -> Response:
+        if new:
+            resp.set_cookie(UI_COOKIE, "new", max_age=SESSION_DAYS * 86400, path="/", samesite="lax")
+        else:
+            resp.delete_cookie(UI_COOKIE, path="/")
+        return resp
+
     @app.get("/")
-    async def index():
-        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+    async def index(request: Request):
+        sess = read_session(request)
+        name = (sess or {}).get("name") or ""
+        new = new_ui_for(name)
+        page = STATIC / "index.html" if new else STATIC / "legacy" / "index.html"
+        resp = FileResponse(page, headers={"Cache-Control": "no-cache"})
+        return apply_ui_cookie(resp, new)
 
     @app.get("/sw.js")
     async def sw():
         return FileResponse(STATIC / "sw.js", media_type="application/javascript",
                             headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
 
-    @app.get("/manifest.webmanifest")
-    async def manifest():
+    def _manifest():
         return FileResponse(STATIC / "manifest.webmanifest", media_type="application/manifest+json",
                             headers={"Cache-Control": "no-cache"})
+
+    @app.get("/manifest.webmanifest")
+    async def manifest():
+        return _manifest()
+
+    @app.get("/manifest.json")
+    async def manifest_json():
+        return _manifest()
 
     app.mount("/static", FreshStatic(directory=STATIC), name="static")
 
@@ -785,6 +819,8 @@ def create_app(
             "harvia_configured": s.harvia_configured,
             "prompt": s.prompt,
             "demo": s.mock,
+            "revealed": gift_revealed(),
+            "ui": "new" if new_ui_for((sess or {}).get("name") or "") else "legacy",
         }
 
     @app.post("/api/login")
@@ -824,9 +860,10 @@ def create_app(
             return JSONResponse({"error": "Wrong PIN"}, status_code=401)
         limiter.ok(ip)
         data = {"name": name, "dev": secrets.token_hex(8), "t": int(time.time())}
-        resp = JSONResponse({"ok": True, "name": name, "names": s.names})
+        new = new_ui_for(name)
+        resp = JSONResponse({"ok": True, "name": name, "names": s.names, "ui": "new" if new else "legacy"})
         set_cookie(resp, request, data)
-        return resp
+        return apply_ui_cookie(resp, new)
 
     @app.post("/api/name")
     async def set_name(request: Request):
@@ -838,14 +875,16 @@ def create_app(
         if not name:
             raise HTTPException(400, "Pick a name")
         sess = {**sess, "name": name}
-        resp = JSONResponse({"ok": True, "name": name})
+        new = new_ui_for(name)
+        resp = JSONResponse({"ok": True, "name": name, "ui": "new" if new else "legacy"})
         set_cookie(resp, request, sess)
-        return resp
+        return apply_ui_cookie(resp, new)
 
     @app.post("/api/logout")
     async def logout(request: Request):
         resp = JSONResponse({"ok": True})
         resp.delete_cookie(COOKIE, path="/")
+        resp.delete_cookie("sauna_ui", path="/")
         return resp
 
     # ---------------- control
@@ -1332,14 +1371,27 @@ def create_app(
             at = int(float(x.get("at") or 0))
         except (TypeError, ValueError):
             at = 0
-        return {"id": x.get("id") or "", "by": x.get("by") or "", "at": at, "target_f": x.get("target_f")}
+        out = {"id": x.get("id") or "", "by": x.get("by") or "", "at": at, "target_f": x.get("target_f")}
+        if x.get("minutes") is not None:
+            try:
+                out["minutes"] = round(float(x["minutes"]), 1)
+            except (TypeError, ValueError):
+                pass
+        return out
 
     @app.get("/api/sessions")
     async def list_sessions(request: Request):
-        require(request)
-        rows = [session_public(x) for x in blob.doc.get("sessions") or [] if isinstance(x, dict)]
+        sess = require(request)
+        raw = [x for x in blob.doc.get("sessions") or [] if isinstance(x, dict)]
+        rows = [session_public(x) for x in raw]
         rows.sort(key=lambda x: x["at"], reverse=True)
-        return {"sessions": rows[:100], "storage": blob.kind}
+        you = (sess or {}).get("name") or ""
+        return {
+            "sessions": rows[:100],
+            "storage": blob.kind,
+            "names": s.names,
+            "leaderboard": all_boards(s.names, raw, time.time(), you, s.tz),
+        }
 
     @app.get("/api/vault")
     async def vault_get(request: Request):
