@@ -36,7 +36,7 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 
@@ -883,6 +883,16 @@ def create_app(
     @app.post("/api/logout")
     async def logout(request: Request):
         resp = JSONResponse({"ok": True})
+        resp.delete_cookie(COOKIE, path="/")
+        resp.delete_cookie("sauna_ui", path="/")
+        return resp
+
+    @app.get("/logout")
+    @app.get("/switch")
+    async def logout_get(request: Request):
+        # Lets anyone on the legacy page (which has no sign-out button) get back
+        # to the sign-in page. Page look is unchanged.
+        resp = RedirectResponse("/", status_code=303, headers={"Cache-Control": "no-store"})
         resp.delete_cookie(COOKIE, path="/")
         resp.delete_cookie("sauna_ui", path="/")
         return resp
