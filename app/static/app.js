@@ -6,6 +6,13 @@
   let wheelIndex = 0;        // currently shown
   let pendingTarget = null;  // °F the user picked, waiting to send
   let sendTimer = null, userScrolling = false, scrollTimer = null;
+  // True only while a finger, pen, or mouse wheel is moving #wheel.
+  // Programmatic scrollTo (cached paint, a live refresh, snap) also emits
+  // scroll/scrollend. Treating those as a user gesture left userScrolling
+  // stuck true when the scroll settled during the stale startup paint, so
+  // the wheel never followed a newer /api/status target — or, if status
+  // won the race, posted the cached temperature back.
+  let wheelGesture = false, gestureRelease = null;
   let clockSkew = 0;
   let refreshTries = 0;
   let editingId = null;
@@ -289,7 +296,18 @@
     }
   }
   setInterval(() => { if (!busy && !$("main").classList.contains("hidden")) refresh(); }, 15000);
-  document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    // A drag cannot still be in progress after the page was hidden. If no
+    // settle timer is running, drop the gesture so a remote target can land.
+    if (!scrollTimer) {
+      wheelGesture = false;
+      userScrolling = false;
+      clearTimeout(gestureRelease);
+      gestureRelease = null;
+    }
+    refresh();
+  });
 
   function fmtTime(epoch) {
     return new Date(epoch * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -407,46 +425,102 @@
     wheelIndex = i;
   }
 
+  function armGesture() {
+    if ($("main").classList.contains("stale")) return false;
+    clearTimeout(gestureRelease);
+    gestureRelease = null;
+    wheelGesture = true;
+    userScrolling = true;
+    return true;
+  }
+
+  function disarmGestureSoon() {
+    clearTimeout(gestureRelease);
+    // Long enough for a tap's click to re-arm, short enough that a press
+    // with no scroll does not pin userScrolling.
+    gestureRelease = setTimeout(() => {
+      gestureRelease = null;
+      if (scrollTimer || !wheelGesture) return;
+      wheelGesture = false;
+      userScrolling = false;
+    }, 200);
+  }
+
   function scrollToValue(f, smooth) {
     if (!wheelValues.length) return;
     let best = 0;
     wheelValues.forEach((v, i) => { if (Math.abs(v - f) < Math.abs(wheelValues[best] - f)) best = i; });
+    // Not a user gesture. Clear the flag before scrollTo so the scroll and
+    // scrollend it emits cannot post this value or stick userScrolling.
+    wheelGesture = false;
+    userScrolling = false;
+    clearTimeout(scrollTimer);
+    scrollTimer = null;
+    clearTimeout(gestureRelease);
+    gestureRelease = null;
     $("wheel").scrollTo({ top: best * itemH(), behavior: smooth ? "smooth" : "auto" });
     markSel(best);
   }
 
   function onScrollEnd() {
-    if ($("main").classList.contains("stale")) return;
+    if (!wheelGesture && !userScrolling) return;
     const prev = wheelIndex;
+    wheelGesture = false;
+    userScrolling = false;
+    clearTimeout(scrollTimer);
+    scrollTimer = null;
+    clearTimeout(gestureRelease);
+    gestureRelease = null;
     const i = snapWheel();
     markSel(i);
-    userScrolling = false;
+    // Settled during the cached "Updating..." paint: do not POST that value.
+    if ($("main").classList.contains("stale")) return;
     if (i !== prev) buzz(12);
     const f = wheelValues[i];
+    if (f == null) return;
     if (status && status.target_f != null && Math.abs(f - status.target_f) < 1) return;
     pendingTarget = f;
     clearTimeout(sendTimer);
     sendTimer = setTimeout(sendTarget, 700);
   }
 
+  $("wheel").addEventListener("pointerdown", () => { armGesture(); });
+  window.addEventListener("pointerup", () => { if (wheelGesture) disarmGestureSoon(); });
+  window.addEventListener("pointercancel", () => { if (wheelGesture) disarmGestureSoon(); });
+  $("wheel").addEventListener("wheel", (e) => { if (e.deltaY) armGesture(); }, { passive: true });
   $("wheel").addEventListener("scroll", () => {
-    userScrolling = true;
     markSel(nearestIndex());
+    if (!wheelGesture) return;
+    clearTimeout(gestureRelease);
+    gestureRelease = null;
+    userScrolling = true;
     clearTimeout(scrollTimer);
     scrollTimer = setTimeout(onScrollEnd, 140);
   }, { passive: true });
   $("wheel").addEventListener("scrollend", () => {
-    clearTimeout(scrollTimer);
+    if (!wheelGesture && !userScrolling) return;
     onScrollEnd();
   });
   $("wheel").addEventListener("click", (e) => {
     const it = e.target.closest(".it");
-    if (it) $("wheel").scrollTo({ top: Number(it.dataset.i) * itemH(), behavior: "smooth" });
+    if (!it || $("main").classList.contains("stale")) return;
+    const top = Number(it.dataset.i) * itemH();
+    const w = $("wheel");
+    if (Math.abs(w.scrollTop - top) <= 1) return;
+    if (!armGesture()) return;
+    w.scrollTo({ top, behavior: "smooth" });
   });
 
   async function sendTarget() {
-    if ($("main").classList.contains("stale")) return;
-    if (pendingTarget == null || busy) { if (busy) sendTimer = setTimeout(sendTarget, 500); return; }
+    if (pendingTarget == null) return;
+    // A real gesture already chose this value. If the screen is briefly stale
+    // or a command is in flight, retry — dropping it left pendingTarget set,
+    // which blocked every later remote update of the wheel.
+    if ($("main").classList.contains("stale") || busy) {
+      clearTimeout(sendTimer);
+      sendTimer = setTimeout(sendTarget, busy ? 500 : 400);
+      return;
+    }
     const f = pendingTarget;
     busy = true;
     msg("");
