@@ -586,8 +586,7 @@
       ul.appendChild(li);
     }
   }
-  const CROWN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 16.5 6.2 8.2l3.6 3.2L12 6l2.2 5.4 3.6-3.2L20 16.5H4zm0 2.2h16v1.6H4z"/></svg>';
-  const TONES = ["#3a3a3c", "#3d2a22", "#243044", "#2c3330", "#3a2c38"];
+  const TONES = ["#3a3a3c", "#3d2a22", "#243044", "#2c3330", "#3a2c38", "#2f2a24"];
   function tone(name) {
     let h = 0;
     for (const ch of name) h = (h + ch.charCodeAt(0)) % TONES.length;
@@ -596,15 +595,102 @@
   function formatMinutes(mins) {
     const n = Math.round(Number(mins) || 0);
     if (n <= 0) return "";
-    if (n < 60) return n + " min";
+    if (n < 60) return n + "m";
     const h = Math.floor(n / 60);
     const m = n % 60;
     return m ? h + "h " + m + "m" : h + "h";
   }
+  function sessionWord(n) {
+    return n === 1 ? "1 session" : n + " sessions";
+  }
+  function rowStats(row) {
+    if (!row.count) return "No sessions yet";
+    const bits = [sessionWord(row.count), row.time_label || formatMinutes(row.minutes)];
+    if (row.avg_target) bits.push(row.avg_target + "°");
+    return bits.filter(Boolean).join(" · ");
+  }
+  function fillBar(el, progress) {
+    const span = document.createElement("span");
+    span.style.width = Math.max(0, Math.min(100, Number(progress) || 0)) + "%";
+    el.appendChild(span);
+  }
+  function makeAvatar(row) {
+    const avatar = document.createElement("div");
+    avatar.className = "avatar";
+    avatar.textContent = (row.name || "?").slice(0, 1).toUpperCase();
+    if (!row.you) avatar.style.background = tone(row.name || "");
+    return avatar;
+  }
+  function appendName(parent, row) {
+    parent.appendChild(document.createTextNode(row.name || "Someone"));
+    if (row.you) {
+      const tag = document.createElement("span");
+      tag.className = "youTag";
+      tag.textContent = "You";
+      parent.appendChild(tag);
+    }
+  }
+  function renderHighlights(board) {
+    const box = $("boardHighlights");
+    box.innerHTML = "";
+    if (!board || board.quiet) return;
+    for (const item of board.highlights || []) {
+      const card = document.createElement("div");
+      card.className = "hi";
+      const k = document.createElement("span");
+      k.className = "k";
+      k.textContent = item.label || "";
+      const v = document.createElement("span");
+      v.className = "v";
+      v.textContent = item.name || "";
+      const d = document.createElement("span");
+      d.className = "d";
+      d.textContent = item.detail || "";
+      card.append(k, v, d);
+      box.appendChild(card);
+    }
+  }
+  function renderPodium(rows) {
+    const box = $("boardPodium");
+    box.innerHTML = "";
+    const top = (rows || []).filter((r) => r.count > 0).slice(0, 3);
+    box.classList.toggle("hidden", top.length === 0);
+    box.classList.toggle("one", top.length === 1);
+    box.classList.toggle("two", top.length === 2);
+    if (!top.length) return [];
+    const unique = new Set(top.map((r) => r.rank)).size === top.length;
+    const order = unique && top.length === 3 ? [top[1], top[0], top[2]]
+      : unique && top.length === 2 ? [top[1], top[0]]
+      : top;
+    for (const row of order) {
+      const card = document.createElement("div");
+      card.className = "pod" + (row.medal ? " " + row.medal : "") + (row.rank === 1 ? " first" : "") + (row.you ? " you" : "");
+      const place = document.createElement("div");
+      place.className = "place";
+      const medalWord = row.medal === "gold" ? "1st" : row.medal === "silver" ? "2nd" : row.medal === "bronze" ? "3rd" : String(row.rank);
+      place.textContent = (row.tied ? medalWord + " · tie" : medalWord) + (row.you ? " · You" : "");
+      const who = document.createElement("div");
+      who.className = "who";
+      who.textContent = row.name || "Someone";
+      const sessions = document.createElement("div");
+      sessions.className = "stat lead";
+      sessions.textContent = sessionWord(row.count);
+      const stat = document.createElement("div");
+      stat.className = "stat";
+      stat.textContent = (row.time_label || formatMinutes(row.minutes) || "0m")
+        + (row.avg_target ? " · " + row.avg_target + "°" : "")
+        + (row.streak >= 2 ? " · " + row.streak + "d" : "");
+      const bar = document.createElement("div");
+      bar.className = "bar";
+      fillBar(bar, row.progress);
+      card.append(place, makeAvatar(row), who, sessions, stat, bar);
+      box.appendChild(card);
+    }
+    return top.map((r) => r.name);
+  }
   function renderFamily() {
     const board = boards && boards[boardPeriod];
     const note = $("boardNote");
-    const hi = $("boardHighlight");
     const list = $("boardList");
     document.querySelectorAll("#boardSeg button").forEach((b) => {
       const on = b.dataset.range === boardPeriod;
@@ -613,45 +699,53 @@
     });
     if (!board) {
       note.textContent = "";
-      hi.textContent = "";
+      $("boardHighlights").innerHTML = "";
+      $("boardPodium").innerHTML = "";
+      $("boardPodium").classList.add("hidden");
       list.innerHTML = "";
       return;
     }
     note.textContent = board.quiet ? (board.note || "") : "";
-    hi.textContent = !board.quiet && board.highlight ? board.highlight.text : "";
+    renderHighlights(board);
+    const podiumNames = board.quiet ? [] : renderPodium(board.rows || []);
+    if (board.quiet) {
+      $("boardPodium").innerHTML = "";
+      $("boardPodium").classList.add("hidden");
+    }
     list.innerHTML = "";
-    for (const row of board.rows || []) {
+    const rest = (board.rows || []).filter((row) => podiumNames.indexOf(row.name) < 0);
+    for (const row of rest) {
       const li = document.createElement("li");
       li.className = "lb" + (row.you ? " you" : "") + (row.count ? "" : " zero");
       const rank = document.createElement("div");
       rank.className = "rank" + (row.medal ? " " + row.medal : "");
-      if (row.medal === "gold") {
-        rank.innerHTML = CROWN;
-        rank.setAttribute("aria-label", "1");
-      } else rank.textContent = String(row.rank);
-      const avatar = document.createElement("div");
-      avatar.className = "avatar";
-      avatar.textContent = (row.name || "?").slice(0, 1).toUpperCase();
-      if (!row.you) avatar.style.background = tone(row.name || "");
+      rank.textContent = row.count ? String(row.rank) : "–";
       const mid = document.createElement("div");
       mid.className = "mid";
       const who = document.createElement("div");
       who.className = "who";
-      who.textContent = row.name || "Someone";
+      appendName(who, row);
+      if (row.streak >= 2) {
+        const streak = document.createElement("span");
+        streak.className = "streak";
+        streak.textContent = row.streak + "d";
+        who.appendChild(streak);
+      }
       mid.appendChild(who);
-      const subText = row.streak >= 2
-        ? row.streak + "-day streak"
-        : formatMinutes(row.minutes);
-      if (subText) {
-        const sub = document.createElement("div");
-        sub.className = "sub";
-        sub.textContent = subText;
-        mid.appendChild(sub);
+      const sub = document.createElement("div");
+      sub.className = "sub";
+      sub.textContent = rowStats(row);
+      mid.appendChild(sub);
+      if (row.count) {
+        const bar = document.createElement("div");
+        bar.className = "bar";
+        fillBar(bar, row.progress);
+        mid.appendChild(bar);
       }
       const count = document.createElement("div");
       count.className = "count";
-      count.textContent = String(row.count);
-      li.append(rank, avatar, mid, count);
+      count.textContent = row.count ? String(row.count) : "0";
+      li.append(rank, makeAvatar(row), mid, count);
       list.appendChild(li);
     }
   }
