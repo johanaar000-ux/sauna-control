@@ -36,8 +36,8 @@
   <!-- Who are you -->
   <section id="who" class="screen hidden">
     <h1>Who are you?</h1>
-    <div id="whoList" class="stack"></div>
-    <div class="row">
+    <div id="whoList" class="whoGrid"></div>
+    <div class="row whoOther">
       <input id="whoOther" type="text" maxlength="30" placeholder="Other name">
       <button id="whoOtherBtn" class="secondary">OK</button>
     </div>
@@ -157,7 +157,8 @@
         <button type="button" role="tab" data-range="all" aria-selected="false">All time</button>
       </div>
       <p id="boardNote" class="boardNote"></p>
-      <p id="boardHighlight" class="boardHighlight"></p>
+      <div id="boardHighlights" class="boardHighlights"></div>
+      <div id="boardPodium" class="podium hidden" aria-label="Top three"></div>
       <ol id="boardList" class="boardList"></ol>
     </div>
     </div>
@@ -206,7 +207,7 @@
 <div id="switchWho" class="modal hidden" role="dialog" aria-modal="true" aria-label="Who is using this phone">
   <div class="sheet">
     <h2>Who's using this phone?</h2>
-    <div id="switchList" class="stack"></div>
+    <div id="switchList" class="whoGrid"></div>
     <div class="row">
       <input id="switchOther" type="text" maxlength="30" placeholder="Other name">
       <button id="switchOtherBtn" class="secondary" type="button">OK</button>

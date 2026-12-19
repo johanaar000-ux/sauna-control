@@ -14,6 +14,7 @@ QUIET = {
     "month": "No steam yet this month.",
     "all": "No steam yet.",
 }
+MEDALS = {1: "gold", 2: "silver", 3: "bronze"}
 
 
 def _local(ts: float, tz: ZoneInfo) -> datetime:
@@ -36,6 +37,16 @@ def _target(row: dict) -> int | None:
         return None
 
 
+def format_minutes(mins: float) -> str:
+    n = int(round(float(mins) or 0))
+    if n <= 0:
+        return "0m"
+    if n < 60:
+        return f"{n}m"
+    hours, minutes = divmod(n, 60)
+    return f"{hours}h {minutes}m" if minutes else f"{hours}h"
+
+
 def current_streak(days: set, today) -> int:
     cursor = today
     if cursor not in days:
@@ -55,6 +66,10 @@ def _in_period(when: datetime, now: datetime, period: str) -> bool:
     if period == "week":
         return (now - when).total_seconds() <= 7 * 86400
     return when.year == now.year and when.month == now.month
+
+
+def _score(count: int, minutes: float) -> float:
+    return count * 10000 + minutes
 
 
 def build_leaderboard(
@@ -104,6 +119,7 @@ def build_leaderboard(
     streaks = {n: current_streak(days.get(n) or set(), now_dt.date()) for n in order}
     counts = {n: 0 for n in order}
     minutes = {n: 0.0 for n in order}
+    temps: dict[str, list[int]] = {n: [] for n in order}
     hot_hits: dict[tuple[str, int], int] = {}
     for name, when, mins, target in parsed:
         if not _in_period(when, now_dt, period):
@@ -111,6 +127,7 @@ def build_leaderboard(
         counts[name] = counts.get(name, 0) + 1
         minutes[name] = minutes.get(name, 0) + mins
         if target is not None:
+            temps.setdefault(name, []).append(target)
             hot_hits[(name, target)] = hot_hits.get((name, target), 0) + 1
 
     def tie(name: str) -> tuple:
@@ -122,47 +139,89 @@ def build_leaderboard(
 
     ranked = sorted(order, key=lambda n: (-counts.get(n, 0), -minutes.get(n, 0), tie(n)))
     you_key = (you or "").strip().casefold()
+    peak = max((_score(counts.get(n, 0), minutes.get(n, 0)) for n in order), default=0.0)
     rows = []
+    rank = 0
+    prev_key = None
+    seen_keys: dict[tuple, int] = {}
     for i, name in enumerate(ranked, start=1):
         count = counts.get(name, 0)
-        medal = ""
-        if count > 0 and i == 1:
-            medal = "gold"
-        elif count > 0 and i == 2:
-            medal = "silver"
-        elif count > 0 and i == 3:
-            medal = "bronze"
+        mins = round(minutes.get(name, 0), 1)
+        key = (count, mins)
+        if key != prev_key:
+            rank = i
+            prev_key = key
+        seen_keys[key] = seen_keys.get(key, 0) + 1
+        person_temps = temps.get(name) or []
+        hottest = max(person_temps) if person_temps else None
+        avg_target = int(round(sum(person_temps) / len(person_temps))) if person_temps else None
+        medal = MEDALS.get(rank, "") if count > 0 else ""
+        progress = int(round(100 * _score(count, mins) / peak)) if peak and count else 0
         rows.append({
-            "rank": i,
+            "rank": rank,
             "name": name,
             "count": count,
-            "minutes": round(minutes.get(name, 0), 1),
+            "minutes": mins,
+            "time_label": format_minutes(mins) if count else "",
             "streak": streaks.get(name, 0),
+            "hottest": hottest,
+            "avg_target": avg_target,
+            "progress": progress,
+            "idle": count == 0,
+            "tied": False,
             "you": bool(you_key) and name.casefold() == you_key,
             "medal": medal,
         })
 
+    for row in rows:
+        row["tied"] = seen_keys.get((row["count"], row["minutes"]), 0) > 1
+
     quiet = all(r["count"] == 0 for r in rows) if rows else True
+    highlights: list[dict] = []
     highlight = None
     if not quiet:
         streakers = [r for r in rows if r["streak"] >= 2]
         if streakers:
             best = max(streakers, key=lambda r: (r["streak"], r["count"], -tie(r["name"])[0]))
             days_word = "day" if best["streak"] == 1 else "days"
-            highlight = {
+            item = {
                 "kind": "streak",
                 "name": best["name"],
+                "label": "Longest streak",
+                "detail": f"{best['streak']} {days_word}",
                 "text": f"Longest streak · {best['name']} · {best['streak']} {days_word}",
             }
-        elif hot_hits:
-            (name, temp), _n = max(hot_hits.items(), key=lambda kv: (kv[0][1], kv[1], -tie(kv[0][0])[0]))
-            highlight = {"kind": "hottest", "name": name, "text": f"Hottest · {name} · {temp}°"}
+            highlights.append(item)
+            highlight = {"kind": "streak", "name": best["name"], "text": item["text"]}
+        if hot_hits:
+            (hot_name, temp), _n = max(hot_hits.items(), key=lambda kv: (kv[0][1], kv[1], -tie(kv[0][0])[0]))
+            item = {
+                "kind": "hottest",
+                "name": hot_name,
+                "label": "Hottest steam",
+                "detail": f"{temp}°",
+                "text": f"Hottest · {hot_name} · {temp}°",
+            }
+            highlights.append(item)
+            if highlight is None:
+                highlight = {"kind": "hottest", "name": hot_name, "text": item["text"]}
+        timed = [r for r in rows if r["minutes"] > 0]
+        if timed:
+            best_time = max(timed, key=lambda r: (r["minutes"], r["count"], -tie(r["name"])[0]))
+            highlights.append({
+                "kind": "time",
+                "name": best_time["name"],
+                "label": "Most time",
+                "detail": best_time["time_label"],
+                "text": f"Most time · {best_time['name']} · {best_time['time_label']}",
+            })
 
     return {
         "period": period,
         "quiet": quiet,
         "note": QUIET[period] if quiet else "",
         "highlight": highlight,
+        "highlights": highlights,
         "rows": rows,
     }
 

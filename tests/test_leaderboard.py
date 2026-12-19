@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
-from app.leaderboard import all_boards, build_leaderboard
+from app.leaderboard import all_boards, build_leaderboard, format_minutes
 from tests.test_app import H, login, make
 
 TZ = "America/Los_Angeles"
@@ -24,8 +24,9 @@ def test_empty_roster_stays_a_leaderboard():
     assert board["quiet"] is True
     assert board["note"] == "No steam yet this week."
     assert board["highlight"] is None
+    assert board["highlights"] == []
     assert [r["name"] for r in board["rows"]] == ["Aaron", "Dad"]
-    assert all(r["count"] == 0 and r["medal"] == "" for r in board["rows"])
+    assert all(r["count"] == 0 and r["medal"] == "" and r["idle"] is True for r in board["rows"])
     assert board["rows"][0]["you"] is True and board["rows"][1]["you"] is False
 
 
@@ -120,4 +121,96 @@ def test_api_leaderboard_and_manifest(monkeypatch):
     assert "100dvh" in css and "100svh" in css and "100vh" in css
     assert "system-ui" in css and "Roboto" in css
     assert "-webkit-tap-highlight-color: transparent" in css
+    assert "whoGrid" in html and "boardPodium" in html and "boardHighlights" in html
     assert json.loads((root / "app/static/manifest.webmanifest").read_text())["display"] == "standalone"
+
+
+def test_format_minutes_is_human():
+    assert format_minutes(0) == "0m"
+    assert format_minutes(40) == "40m"
+    assert format_minutes(60) == "1h"
+    assert format_minutes(105) == "1h 45m"
+
+
+SIX = ["Aaron", "Dad", "Leo", "Joel", "Paul H", "Jarrett T"]
+
+
+def test_six_person_board_stats_ties_and_highlights():
+    now = _at(2026, 12, 16, 18)
+    sessions = [
+        {"by": "Aaron", "at": _at(2026, 12, 16, 8), "target_f": 189, "minutes": 40},
+        {"by": "Aaron", "at": _at(2026, 12, 15, 8), "target_f": 185, "minutes": 35},
+        {"by": "Aaron", "at": _at(2026, 12, 14, 8), "target_f": 180, "minutes": 30},
+        {"by": "Dad", "at": _at(2026, 12, 16, 9), "target_f": 176, "minutes": 50},
+        {"by": "Dad", "at": _at(2026, 12, 15, 9), "target_f": 176, "minutes": 55},
+        {"by": "Leo", "at": _at(2026, 12, 16, 10), "target_f": 180, "minutes": 45},
+        {"by": "Leo", "at": _at(2026, 12, 13, 10), "target_f": 170, "minutes": 40},
+        {"by": "Joel", "at": _at(2026, 12, 16, 11), "target_f": 170, "minutes": 45},
+        {"by": "Joel", "at": _at(2026, 12, 12, 11), "target_f": 170, "minutes": 40},
+        {"by": "Paul H", "at": _at(2026, 12, 11, 11), "target_f": 165, "minutes": 25},
+    ]
+    week = build_leaderboard(SIX, sessions, now, "week", you="Joel", tz_name=TZ)
+    names = [r["name"] for r in week["rows"]]
+    assert names[:3] == ["Aaron", "Dad", "Leo"]
+    assert names[3:] == ["Joel", "Paul H", "Jarrett T"]
+    aaron, dad, leo, joel, paul, jarrett = week["rows"]
+    assert aaron["count"] == 3 and aaron["minutes"] == 105 and aaron["time_label"] == "1h 45m"
+    assert aaron["streak"] == 3 and aaron["hottest"] == 189 and aaron["avg_target"] == 185
+    assert aaron["medal"] == "gold" and aaron["progress"] == 100
+    assert dad["count"] == 2 and dad["time_label"] == "1h 45m" and dad["medal"] == "silver"
+    assert leo["count"] == 2 and leo["minutes"] == 85 and leo["rank"] == 3 and leo["tied"] is True
+    assert joel["you"] is True and joel["count"] == 2 and joel["rank"] == 3 and joel["medal"] == "bronze"
+    assert paul["count"] == 1 and paul["idle"] is False and paul["rank"] == 5
+    assert jarrett["count"] == 0 and jarrett["idle"] is True and jarrett["medal"] == ""
+    assert jarrett["progress"] == 0 and jarrett["time_label"] == ""
+    kinds = [h["kind"] for h in week["highlights"]]
+    assert kinds == ["streak", "hottest", "time"]
+    assert week["highlights"][0]["name"] == "Aaron" and week["highlights"][0]["detail"] == "3 days"
+    assert week["highlights"][1]["name"] == "Aaron" and week["highlights"][1]["detail"] == "189°"
+    assert week["highlights"][2]["name"] == "Aaron" and week["highlights"][2]["detail"] == "1h 45m"
+    assert week["highlight"]["kind"] == "streak"
+
+
+def test_ties_share_rank_and_medal():
+    now = _at(2026, 12, 16, 18)
+    sessions = [
+        {"by": "Aaron", "at": _at(2026, 12, 16, 8), "target_f": 180, "minutes": 40},
+        {"by": "Aaron", "at": _at(2026, 12, 15, 8), "target_f": 180, "minutes": 40},
+        {"by": "Dad", "at": _at(2026, 12, 16, 9), "target_f": 176, "minutes": 40},
+        {"by": "Dad", "at": _at(2026, 12, 14, 9), "target_f": 176, "minutes": 40},
+        {"by": "Leo", "at": _at(2026, 12, 16, 10), "target_f": 170, "minutes": 30},
+        {"by": "Joel", "at": _at(2026, 12, 10, 10), "target_f": 165, "minutes": 20},
+    ]
+    week = build_leaderboard(SIX, sessions, now, "week", you="Aaron", tz_name=TZ)
+    aaron, dad, leo = week["rows"][:3]
+    assert aaron["rank"] == 1 and dad["rank"] == 1
+    assert aaron["tied"] is True and dad["tied"] is True
+    assert aaron["medal"] == "gold" and dad["medal"] == "gold"
+    assert leo["rank"] == 3 and leo["medal"] == "bronze" and leo["tied"] is False
+    idle = [r for r in week["rows"] if r["idle"]]
+    assert [r["name"] for r in idle] == ["Paul H", "Jarrett T"]
+    assert all(r["tied"] is True and r["medal"] == "" for r in idle)
+
+
+def test_six_names_on_sessions_api(monkeypatch):
+    monkeypatch.setenv("SAUNA_NAMES", "Aaron,Dad,Leo,Joel,Paul H,Jarrett T")
+    app, _, _ = make(monkeypatch)
+    with TestClient(app) as c:
+        login(c)
+        c.post("/api/name", json={"name": "Paul H"}, headers=H)
+        body = c.get("/api/sessions").json()
+        assert body["names"] == SIX
+        rows = body["leaderboard"]["week"]["rows"]
+        assert [r["name"] for r in rows] == SIX
+        assert all(r["count"] == 0 for r in rows)
+        assert rows[4]["you"] is True
+        now = time.time()
+        app.state.blob.doc["sessions"] = [
+            {"id": "s1", "by": "Leo", "at": now - 3600, "target_f": 180, "minutes": 40, "updated_at": now},
+            {"id": "s2", "by": "Jarrett T", "at": now - 7200, "target_f": 188, "minutes": 50, "updated_at": now},
+        ]
+        rows = c.get("/api/sessions").json()["leaderboard"]["all"]["rows"]
+        assert rows[0]["name"] == "Jarrett T" and rows[0]["hottest"] == 188
+        assert rows[1]["name"] == "Leo" and rows[1]["time_label"] == "40m"
+        paul = next(r for r in rows if r["name"] == "Paul H")
+        assert paul["you"] is True and paul["idle"] is True
