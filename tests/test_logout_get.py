@@ -5,7 +5,7 @@ from tests.test_app import H, login, make
 
 
 def test_logout_and_switch_clear_cookies(monkeypatch):
-    monkeypatch.delenv("SAUNA_GIFT_REVEAL", raising=False)
+    monkeypatch.setenv("SAUNA_GIFT_REVEAL", "2099-01-01T00:00:00-08:00")
     for path in ("/logout", "/switch"):
         app, _, _ = make(monkeypatch)
         with TestClient(app) as c:

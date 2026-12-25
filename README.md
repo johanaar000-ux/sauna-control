@@ -92,7 +92,11 @@ The service role key bypasses row level security. Do not use the Piper project.
 The measured peak for each session (`peak_f`) is kept with that session, so it
 comes back the same way the rest of the history does. Timestamped readings and
 visit guesses stay on the server. They are not sent to phones. Search Render
-logs for `SAUNA_TEMP` and `SAUNA_VISIT`.
+logs for `SAUNA_TEMP` and `SAUNA_VISIT`. A skipped reading is logged as
+`SAUNA_TEMP_SKIP`. A power press is logged as `SAUNA_POWER`. While the heater
+is on, the server pings its own public `/health` so the free Render service
+does not sleep. If the heater is started while the server is already asleep,
+logging begins only after something wakes it.
 
 ## Safety
 Remote starting a sauna heater is only allowed when the heater has its safety

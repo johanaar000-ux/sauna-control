@@ -35,7 +35,7 @@ def test_new_notices_stay_with_aaron_until_reveal():
 
 
 def test_shell_follows_the_name_then_the_reveal(monkeypatch):
-    monkeypatch.delenv("SAUNA_GIFT_REVEAL", raising=False)
+    monkeypatch.setenv("SAUNA_GIFT_REVEAL", "2099-01-01T00:00:00-08:00")
     app, _, _ = make(monkeypatch)
     with TestClient(app) as c:
         home = c.get("/")
