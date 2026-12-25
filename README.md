@@ -89,6 +89,11 @@ and push subscriptions:
 
 The service role key bypasses row level security. Do not use the Piper project.
 
+The measured peak for each session (`peak_f`) is kept with that session, so it
+comes back the same way the rest of the history does. Timestamped readings and
+visit guesses stay on the server. They are not sent to phones. Search Render
+logs for `SAUNA_TEMP` and `SAUNA_VISIT`.
+
 ## Safety
 Remote starting a sauna heater is only allowed when the heater has its safety
 device (door sensor / safety switch). The heater refuses to start if that circuit

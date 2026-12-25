@@ -66,13 +66,31 @@ def test_rank_counts_minutes_streak_and_zeros():
 def test_hottest_when_nobody_has_a_streak():
     now = _at(2026, 12, 16, 18)
     sessions = [
-        {"by": "Aaron", "at": _at(2026, 12, 10, 8), "target_f": 189, "minutes": 25},
-        {"by": "Dad", "at": _at(2026, 12, 2, 8), "target_f": 170, "minutes": 20},
+        {"by": "Aaron", "at": _at(2026, 12, 10, 8), "target_f": 189, "peak_f": 182, "minutes": 25},
+        {"by": "Dad", "at": _at(2026, 12, 2, 8), "target_f": 170, "peak_f": 168, "minutes": 20},
     ]
     week = build_leaderboard(["Aaron", "Dad"], sessions, now, "week", tz_name=TZ)
     assert week["rows"][0]["name"] == "Aaron" and week["rows"][0]["streak"] < 2
     assert week["highlight"]["kind"] == "hottest"
-    assert week["highlight"]["text"] == "Hottest · Aaron · 189°"
+    assert week["highlight"]["text"] == "Hottest · Aaron · 182°"
+    assert week["rows"][0]["hottest"] == 182
+
+
+def test_target_only_sessions_are_not_a_hottest_peak():
+    now = _at(2026, 12, 16, 18)
+    sessions = [
+        {"by": "Aaron", "at": _at(2026, 12, 10, 8), "target_f": 189, "minutes": 25},
+        {"by": "Dad", "at": _at(2026, 12, 2, 8), "target_f": 170, "minutes": 20},
+    ]
+    board = build_leaderboard(["Aaron", "Dad"], sessions, now, "all", tz_name=TZ)
+    aaron = next(r for r in board["rows"] if r["name"] == "Aaron")
+    dad = next(r for r in board["rows"] if r["name"] == "Dad")
+    assert aaron["hottest"] is None and dad["hottest"] is None
+    assert aaron["avg_target"] == 189 and dad["avg_target"] == 170
+    assert aaron["peak_label"] == "–" and dad["peak_label"] == "–"
+    kinds = [h["kind"] for h in board["highlights"]]
+    assert "hottest" not in kinds
+    assert board["highlight"] is None or board["highlight"]["kind"] != "hottest"
 
 
 def test_api_leaderboard_and_manifest(monkeypatch):
@@ -138,16 +156,16 @@ SIX = ["Aaron", "Dad", "Leo", "Joel", "Paul H", "Jarrett T"]
 def test_six_person_board_stats_ties_and_highlights():
     now = _at(2026, 12, 16, 18)
     sessions = [
-        {"by": "Aaron", "at": _at(2026, 12, 16, 8), "target_f": 189, "minutes": 40},
-        {"by": "Aaron", "at": _at(2026, 12, 15, 8), "target_f": 185, "minutes": 35},
-        {"by": "Aaron", "at": _at(2026, 12, 14, 8), "target_f": 180, "minutes": 30},
-        {"by": "Dad", "at": _at(2026, 12, 16, 9), "target_f": 176, "minutes": 50},
-        {"by": "Dad", "at": _at(2026, 12, 15, 9), "target_f": 176, "minutes": 55},
-        {"by": "Leo", "at": _at(2026, 12, 16, 10), "target_f": 180, "minutes": 45},
-        {"by": "Leo", "at": _at(2026, 12, 13, 10), "target_f": 170, "minutes": 40},
-        {"by": "Joel", "at": _at(2026, 12, 16, 11), "target_f": 170, "minutes": 45},
-        {"by": "Joel", "at": _at(2026, 12, 12, 11), "target_f": 170, "minutes": 40},
-        {"by": "Paul H", "at": _at(2026, 12, 11, 11), "target_f": 165, "minutes": 25},
+        {"by": "Aaron", "at": _at(2026, 12, 16, 8), "target_f": 189, "peak_f": 184, "minutes": 40},
+        {"by": "Aaron", "at": _at(2026, 12, 15, 8), "target_f": 185, "peak_f": 181, "minutes": 35},
+        {"by": "Aaron", "at": _at(2026, 12, 14, 8), "target_f": 180, "peak_f": 178, "minutes": 30},
+        {"by": "Dad", "at": _at(2026, 12, 16, 9), "target_f": 176, "peak_f": 174, "minutes": 50},
+        {"by": "Dad", "at": _at(2026, 12, 15, 9), "target_f": 176, "peak_f": 173, "minutes": 55},
+        {"by": "Leo", "at": _at(2026, 12, 16, 10), "target_f": 180, "peak_f": 177, "minutes": 45},
+        {"by": "Leo", "at": _at(2026, 12, 13, 10), "target_f": 170, "peak_f": 168, "minutes": 40},
+        {"by": "Joel", "at": _at(2026, 12, 16, 11), "target_f": 170, "peak_f": 166, "minutes": 45},
+        {"by": "Joel", "at": _at(2026, 12, 12, 11), "target_f": 170, "peak_f": 165, "minutes": 40},
+        {"by": "Paul H", "at": _at(2026, 12, 11, 11), "target_f": 165, "peak_f": 160, "minutes": 25},
     ]
     week = build_leaderboard(SIX, sessions, now, "week", you="Joel", tz_name=TZ)
     names = [r["name"] for r in week["rows"]]
@@ -155,7 +173,7 @@ def test_six_person_board_stats_ties_and_highlights():
     assert names[3:] == ["Joel", "Paul H", "Jarrett T"]
     aaron, dad, leo, joel, paul, jarrett = week["rows"]
     assert aaron["count"] == 3 and aaron["minutes"] == 105 and aaron["time_label"] == "1h 45m"
-    assert aaron["streak"] == 3 and aaron["hottest"] == 189 and aaron["avg_target"] == 185
+    assert aaron["streak"] == 3 and aaron["hottest"] == 184 and aaron["avg_target"] == 185
     assert aaron["medal"] == "gold" and aaron["progress"] == 100
     assert dad["count"] == 2 and dad["time_label"] == "1h 45m" and dad["medal"] == "silver"
     assert leo["count"] == 2 and leo["minutes"] == 85 and leo["rank"] == 3 and leo["tied"] is True
@@ -166,7 +184,7 @@ def test_six_person_board_stats_ties_and_highlights():
     kinds = [h["kind"] for h in week["highlights"]]
     assert kinds == ["streak", "hottest", "time"]
     assert week["highlights"][0]["name"] == "Aaron" and week["highlights"][0]["detail"] == "3 days"
-    assert week["highlights"][1]["name"] == "Aaron" and week["highlights"][1]["detail"] == "189°"
+    assert week["highlights"][1]["name"] == "Aaron" and week["highlights"][1]["detail"] == "184°"
     assert week["highlights"][2]["name"] == "Aaron" and week["highlights"][2]["detail"] == "1h 45m"
     assert week["highlight"]["kind"] == "streak"
 
@@ -206,11 +224,11 @@ def test_six_names_on_sessions_api(monkeypatch):
         assert rows[4]["you"] is True
         now = time.time()
         app.state.blob.doc["sessions"] = [
-            {"id": "s1", "by": "Leo", "at": now - 3600, "target_f": 180, "minutes": 40, "updated_at": now},
-            {"id": "s2", "by": "Jarrett T", "at": now - 7200, "target_f": 188, "minutes": 50, "updated_at": now},
+            {"id": "s1", "by": "Leo", "at": now - 3600, "target_f": 180, "peak_f": 176, "minutes": 40, "updated_at": now},
+            {"id": "s2", "by": "Jarrett T", "at": now - 7200, "target_f": 188, "peak_f": 183, "minutes": 50, "updated_at": now},
         ]
         rows = c.get("/api/sessions").json()["leaderboard"]["all"]["rows"]
-        assert rows[0]["name"] == "Jarrett T" and rows[0]["hottest"] == 188
+        assert rows[0]["name"] == "Jarrett T" and rows[0]["hottest"] == 183
         assert rows[1]["name"] == "Leo" and rows[1]["time_label"] == "40m"
         paul = next(r for r in rows if r["name"] == "Paul H")
         assert paul["you"] is True and paul["idle"] is True

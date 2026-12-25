@@ -33,6 +33,7 @@ def empty_doc() -> dict:
         "favorites": {},
         "active": None,
         "cold": None,
+        "traces": {},
         "updated_at": 0,
     }
 
@@ -54,6 +55,15 @@ def normalize_doc(raw) -> dict:
         doc["active"] = raw["active"]
     if isinstance(raw.get("cold"), dict):
         doc["cold"] = raw["cold"]
+    if isinstance(raw.get("traces"), dict):
+        traces = {}
+        for sid, item in raw["traces"].items():
+            if isinstance(item, dict):
+                traces[str(sid)[:40]] = {
+                    "readings": [x for x in (item.get("readings") or []) if isinstance(x, (list, dict))][-80:],
+                    "logged": [str(x)[:40] for x in (item.get("logged") or [])][-20:],
+                }
+        doc["traces"] = traces
     try:
         doc["updated_at"] = float(raw.get("updated_at") or 0)
     except (TypeError, ValueError):
@@ -61,13 +71,34 @@ def normalize_doc(raw) -> dict:
     return doc
 
 
+def public_session(item: dict) -> dict:
+    """Session fields a phone may keep. Readings and visit guesses stay off."""
+    out = {
+        "id": item.get("id") or "",
+        "by": item.get("by") or "",
+        "at": item.get("at"),
+        "target_f": item.get("target_f"),
+        "updated_at": item.get("updated_at"),
+    }
+    if item.get("start_f") is not None:
+        out["start_f"] = item.get("start_f")
+    if item.get("minutes") is not None:
+        out["minutes"] = item.get("minutes")
+    if item.get("peak_f") is not None:
+        out["peak_f"] = item.get("peak_f")
+    if item.get("dev"):
+        out["dev"] = item.get("dev")
+    return out
+
+
 def public_vault(doc: dict) -> dict:
     """What a phone is allowed to keep. Push endpoints stay on the server."""
     schedules = [dict(x) for x in doc.get("schedules", {}).values() if isinstance(x, dict)]
     schedules.sort(key=lambda x: float(x.get("ready_at") or 0))
+    sessions = [public_session(x) for x in doc.get("sessions", []) if isinstance(x, dict)]
     return {
         "schedules": schedules[-40:],
-        "sessions": [dict(x) for x in doc.get("sessions", [])][-200:],
+        "sessions": sessions[-200:],
         "heat": [dict(x) for x in doc.get("heat", [])][-80:],
         "favorites": {k: dict(v) for k, v in (doc.get("favorites") or {}).items() if isinstance(v, dict)},
         "active": dict(doc["active"]) if isinstance(doc.get("active"), dict) else None,
@@ -187,7 +218,58 @@ def sanitize_session(raw, now: float | None = None) -> dict | None:
             minutes = None
         if minutes is not None and 0 <= minutes <= 240:
             item["minutes"] = round(minutes, 1)
+    if raw.get("peak_f") is not None:
+        try:
+            peak = int(raw["peak_f"])
+        except (TypeError, ValueError):
+            peak = None
+        if peak is not None and 50 <= peak <= 230:
+            item["peak_f"] = peak
     return item
+
+
+def merge_sessions(server: list[dict], client: list[dict], limit: int) -> list[dict]:
+    """Merge session rows. Keep the highest measured peak; never take traces."""
+    cleaned_server = []
+    for raw in server:
+        item = sanitize_session(raw) if isinstance(raw, dict) else None
+        if item:
+            if raw.get("dev"):
+                item["dev"] = str(raw.get("dev") or "")[:40]
+            cleaned_server.append(item)
+        elif isinstance(raw, dict) and raw.get("id"):
+            kept = dict(raw)
+            for key in ("readings", "visits", "trace", "traces"):
+                kept.pop(key, None)
+            cleaned_server.append(kept)
+    cleaned_client = []
+    for raw in client:
+        item = sanitize_session(raw) if isinstance(raw, dict) else None
+        if item:
+            cleaned_client.append(item)
+    merged = merge_by_id(cleaned_server, cleaned_client, limit)
+    peaks: dict[str, int] = {}
+    for raw in list(server) + list(client):
+        if not isinstance(raw, dict):
+            continue
+        sid = str(raw.get("id") or "")
+        if not sid or raw.get("peak_f") is None:
+            continue
+        try:
+            peak = int(raw["peak_f"])
+        except (TypeError, ValueError):
+            continue
+        if 50 <= peak <= 230:
+            peaks[sid] = max(peaks.get(sid, peak), peak)
+    out = []
+    for item in merged:
+        sid = str(item.get("id") or "")
+        if sid in peaks:
+            item["peak_f"] = peaks[sid]
+        for key in ("readings", "visits", "trace", "traces"):
+            item.pop(key, None)
+        out.append(item)
+    return out
 
 
 def sanitize_heat(raw) -> dict | None:
@@ -277,7 +359,95 @@ class Blob:
                 "updated_at": time.time(),
             }
             self.doc["cold"] = None
+            sid = str(item.get("id") or "")
+            if sid:
+                traces = self.doc.setdefault("traces", {})
+                traces[sid] = {"readings": [], "logged": []}
+                self._trim_traces()
             await self.write()
+
+    def _trim_traces(self) -> None:
+        traces = self.doc.get("traces")
+        if not isinstance(traces, dict):
+            self.doc["traces"] = {}
+            return
+        keep = {str(x.get("id") or "") for x in (self.doc.get("sessions") or []) if isinstance(x, dict)}
+        active = self.doc.get("active") if isinstance(self.doc.get("active"), dict) else None
+        if active and active.get("id"):
+            keep.add(str(active["id"]))
+        for sid in list(traces):
+            if sid not in keep:
+                traces.pop(sid, None)
+        if len(traces) > 40:
+            extra = list(traces)[:-40]
+            for sid in extra:
+                traces.pop(sid, None)
+
+    async def note_peak(self, sid: str, peak_f: int) -> None:
+        async with self.lock:
+            changed = False
+            for item in self.doc.get("sessions") or []:
+                if isinstance(item, dict) and item.get("id") == sid:
+                    old = item.get("peak_f")
+                    try:
+                        old_n = int(old) if old is not None else None
+                    except (TypeError, ValueError):
+                        old_n = None
+                    if old_n is None or int(peak_f) > old_n:
+                        item["peak_f"] = int(peak_f)
+                        item["updated_at"] = time.time()
+                        changed = True
+                    break
+            active = self.doc.get("active")
+            if isinstance(active, dict) and active.get("id") == sid:
+                old = active.get("peak_f")
+                try:
+                    old_n = int(old) if old is not None else None
+                except (TypeError, ValueError):
+                    old_n = None
+                if old_n is None or int(peak_f) > old_n:
+                    active["peak_f"] = int(peak_f)
+                    active["updated_at"] = time.time()
+                    changed = True
+            if changed:
+                await self.write()
+
+    async def add_reading(self, sid: str, reading: list) -> list:
+        async with self.lock:
+            traces = self.doc.setdefault("traces", {})
+            item = traces.get(sid)
+            if not isinstance(item, dict):
+                item = {"readings": [], "logged": []}
+                traces[sid] = item
+            readings = list(item.get("readings") or [])
+            readings.append(list(reading))
+            item["readings"] = readings[-80:]
+            self._trim_traces()
+            await self.write()
+            return list(item["readings"])
+
+    def trace_for(self, sid: str) -> dict:
+        traces = self.doc.get("traces") if isinstance(self.doc.get("traces"), dict) else {}
+        item = traces.get(sid)
+        if not isinstance(item, dict):
+            return {"readings": [], "logged": []}
+        return {
+            "readings": list(item.get("readings") or []),
+            "logged": list(item.get("logged") or []),
+        }
+
+    async def mark_visit_logged(self, sid: str, key: str) -> None:
+        async with self.lock:
+            traces = self.doc.setdefault("traces", {})
+            item = traces.get(sid)
+            if not isinstance(item, dict):
+                item = {"readings": [], "logged": []}
+                traces[sid] = item
+            logged = list(item.get("logged") or [])
+            if key not in logged:
+                logged.append(key)
+                item["logged"] = logged[-20:]
+                await self.write()
 
     async def mark_active(self, **flags) -> None:
         async with self.lock:

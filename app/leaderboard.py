@@ -37,6 +37,19 @@ def _target(row: dict) -> int | None:
         return None
 
 
+def _peak(row: dict) -> int | None:
+    """Highest measured temperature for the session. Never the set point."""
+    if row.get("peak_f") is None:
+        return None
+    try:
+        peak = int(row["peak_f"])
+    except (TypeError, ValueError):
+        return None
+    if 50 <= peak <= 230:
+        return peak
+    return None
+
+
 def format_minutes(mins: float) -> str:
     n = int(round(float(mins) or 0))
     if n <= 0:
@@ -114,21 +127,24 @@ def build_leaderboard(
         except (TypeError, ValueError):
             continue
         days[name].add(when.date())
-        parsed.append((name, when, _minutes(raw), _target(raw)))
+        parsed.append((name, when, _minutes(raw), _target(raw), _peak(raw)))
 
     streaks = {n: current_streak(days.get(n) or set(), now_dt.date()) for n in order}
     counts = {n: 0 for n in order}
     minutes = {n: 0.0 for n in order}
     temps: dict[str, list[int]] = {n: [] for n in order}
+    peaks: dict[str, list[int]] = {n: [] for n in order}
     hot_hits: dict[tuple[str, int], int] = {}
-    for name, when, mins, target in parsed:
+    for name, when, mins, target, peak in parsed:
         if not _in_period(when, now_dt, period):
             continue
         counts[name] = counts.get(name, 0) + 1
         minutes[name] = minutes.get(name, 0) + mins
         if target is not None:
             temps.setdefault(name, []).append(target)
-            hot_hits[(name, target)] = hot_hits.get((name, target), 0) + 1
+        if peak is not None:
+            peaks.setdefault(name, []).append(peak)
+            hot_hits[(name, peak)] = hot_hits.get((name, peak), 0) + 1
 
     def tie(name: str) -> tuple:
         try:
@@ -153,7 +169,8 @@ def build_leaderboard(
             prev_key = key
         seen_keys[key] = seen_keys.get(key, 0) + 1
         person_temps = temps.get(name) or []
-        hottest = max(person_temps) if person_temps else None
+        person_peaks = peaks.get(name) or []
+        hottest = max(person_peaks) if person_peaks else None
         avg_target = int(round(sum(person_temps) / len(person_temps))) if person_temps else None
         medal = MEDALS.get(rank, "") if count > 0 else ""
         progress = int(round(100 * _score(count, mins) / peak)) if peak and count else 0
@@ -166,6 +183,7 @@ def build_leaderboard(
             "streak": streaks.get(name, 0),
             "hottest": hottest,
             "avg_target": avg_target,
+            "peak_label": f"{hottest}°" if hottest is not None else ("–" if count else ""),
             "progress": progress,
             "idle": count == 0,
             "tied": False,

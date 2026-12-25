@@ -606,7 +606,8 @@
   function rowStats(row) {
     if (!row.count) return "No sessions yet";
     const bits = [sessionWord(row.count), row.time_label || formatMinutes(row.minutes)];
-    if (row.avg_target) bits.push(row.avg_target + "°");
+    if (row.count) bits.push(row.hottest ? row.hottest + "°" : "–");
+    if (row.avg_target) bits.push("set " + row.avg_target + "°");
     return bits.filter(Boolean).join(" · ");
   }
   function fillBar(el, progress) {
@@ -678,7 +679,8 @@
       const stat = document.createElement("div");
       stat.className = "stat";
       stat.textContent = (row.time_label || formatMinutes(row.minutes) || "0m")
-        + (row.avg_target ? " · " + row.avg_target + "°" : "")
+        + (row.count ? " · " + (row.hottest ? row.hottest + "°" : "–") : "")
+        + (row.avg_target ? " · set " + row.avg_target + "°" : "")
         + (row.streak >= 2 ? " · " + row.streak + "d" : "");
       const bar = document.createElement("div");
       bar.className = "bar";

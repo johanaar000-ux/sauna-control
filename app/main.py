@@ -63,10 +63,22 @@ from .persist import (
     make_blob,
     merge_by_id,
     merge_favorites,
+    merge_sessions,
     public_vault,
     sanitize_heat,
     sanitize_schedule,
     sanitize_session,
+)
+from .temps import (
+    RECORD_EVERY_S,
+    compact_reading,
+    detect_visits,
+    emit,
+    expand_readings,
+    measured_peak,
+    temp_log_line,
+    utc_stamp,
+    visit_log_line,
 )
 from .schedules import ACTIVE, new_schedule, roll_weekly, stamp_weekly, next_weekly_ts
 from .harvia import (
@@ -306,6 +318,7 @@ def create_app(
         "turned_on_by": None,  # name, when turned on from this page
         "seen_on_since": None,  # server time we first saw it on (fallback only)
         "session_start_f": None,  # temp (F) at the start of the current session
+        "last_temp_at": 0,  # last stored reading for the live session
         "lock": asyncio.Lock(),
         "cmd_lock": asyncio.Lock(),
     }
@@ -439,6 +452,10 @@ def create_app(
         st["cold_sent"] = bool(active.get("cold_sent"))
         st["was_on"] = True
         st["was_hot"] = bool(active.get("hot_sent"))
+        sid = str(active.get("id") or "")
+        readings = expand_readings((blob.trace_for(sid) if sid else {}).get("readings"))
+        if readings:
+            st["last_temp_at"] = readings[-1]["t"]
 
     async def record_session(by: str, state: SaunaState) -> dict | None:
         if st.get("session_token"):
@@ -456,6 +473,7 @@ def create_app(
             "at": st.get("seen_on_since") or time.time(),
             "target_f": target_f,
             "start_f": start_f,
+            "peak_f": start_f,
             "dev": st.get("session_dev") or "",
             "updated_at": time.time(),
         }
@@ -490,7 +508,90 @@ def create_app(
             pass
         asyncio.create_task(push_body("Sauna's hot", "sauna-hot", st.get("session_dev")))
 
-    async def on_session_end() -> None:
+    async def log_new_visits(sid: str, readings) -> list[dict]:
+        visits = detect_visits(readings)
+        logged = set(blob.trace_for(sid).get("logged") or [])
+        for visit in visits:
+            key = f"{int(visit['start'])}-{int(visit['end'])}"
+            if key in logged:
+                continue
+            emit(visit_log_line(
+                sid,
+                "guess",
+                ts=utc_stamp(visit["start"]),
+                start=utc_stamp(visit["start"]),
+                end=utc_stamp(visit["end"]),
+                drop_f=int(visit["drop_f"]),
+                peak_f=int(visit["peak_f"]),
+                low_f=int(visit["low_f"]),
+            ))
+            await blob.mark_visit_logged(sid, key)
+            logged.add(key)
+        return visits
+
+    async def note_reading(state: SaunaState, force: bool = False) -> None:
+        sid = st.get("session_token")
+        if not sid:
+            active = blob.doc.get("active") if isinstance(blob.doc.get("active"), dict) else None
+            sid = (active or {}).get("id")
+        if not sid:
+            return
+        cur_f = c_to_f(state.current_c)
+        if cur_f is None:
+            return
+        if state.on:
+            try:
+                await blob.note_peak(str(sid), int(cur_f))
+            except Exception as e:
+                log.warning("peak save failed: %s", type(e).__name__)
+        now = time.time()
+        last = float(st.get("last_temp_at") or 0)
+        if not force and last and now - last < RECORD_EVERY_S:
+            return
+        reading = {
+            "t": now,
+            "f": int(cur_f),
+            "target_f": c_to_f(state.target_c),
+            "on": bool(state.on),
+        }
+        try:
+            stored = await blob.add_reading(str(sid), compact_reading(reading))
+        except Exception as e:
+            log.warning("reading save failed: %s", type(e).__name__)
+            return
+        st["last_temp_at"] = now
+        emit(temp_log_line(str(sid), reading))
+        try:
+            await log_new_visits(str(sid), stored)
+        except Exception as e:
+            log.warning("visit guess failed: %s", type(e).__name__)
+
+    async def finish_trace(sid: str, state: SaunaState | None = None) -> None:
+        if state is not None:
+            await note_reading(state, force=True)
+        trace = blob.trace_for(sid)
+        readings = trace.get("readings") or []
+        visits = await log_new_visits(sid, readings)
+        peak = None
+        for item in blob.doc.get("sessions") or []:
+            if isinstance(item, dict) and item.get("id") == sid and item.get("peak_f") is not None:
+                try:
+                    peak = int(item["peak_f"])
+                except (TypeError, ValueError):
+                    peak = None
+                break
+        if peak is None:
+            peak = measured_peak(readings)
+        emit(visit_log_line(
+            sid,
+            "summary",
+            ts=utc_stamp(time.time()),
+            peak_f=peak,
+            readings=len(expand_readings(readings)),
+            visits=len(visits),
+        ))
+
+    async def on_session_end(state: SaunaState | None = None) -> None:
         if st.get("cold_sent"):
             return
         st["cold_sent"] = True
@@ -501,6 +602,11 @@ def create_app(
                 await blob.stamp_session_minutes(sid, (time.time() - float(started)) / 60)
             except Exception as e:
                 log.warning("session minutes save failed: %s", type(e).__name__)
+        if sid:
+            try:
+                await finish_trace(sid, state)
+            except Exception as e:
+                log.warning("session trace finish failed: %s", type(e).__name__)
         long_enough = bool(started) and time.time() - float(started) >= 120
         hot_already = bool(st.get("hot_sent"))
         try:
@@ -530,15 +636,17 @@ def create_app(
         if state.on and hot and was_hot is False and not st.get("hot_sent"):
             await on_became_hot(state)
         if was and not state.on:
-            await on_session_end()
+            await on_session_end(state)
         if not state.on:
             st["seen_on_since"] = None
             st["turned_on_by"] = None
             st["session_start_f"] = None
             st["session_token"] = None
             st["was_hot"] = None
+            st["last_temp_at"] = 0
         else:
             st["was_hot"] = hot
+            await note_reading(state)
         st["was_on"] = state.on
 
     async def track_transition(state: SaunaState) -> None:
@@ -1365,7 +1473,7 @@ def create_app(
                 client_heat.append(item)
         raw_fav = incoming.get("favorites") if isinstance(incoming.get("favorites"), dict) else {}
         async with blob.lock:
-            blob.doc["sessions"] = merge_by_id(list(blob.doc.get("sessions") or []), client_sessions, 200)
+            blob.doc["sessions"] = merge_sessions(list(blob.doc.get("sessions") or []), client_sessions, 200)
             blob.doc["heat"] = merge_by_id(list(blob.doc.get("heat") or []), client_heat, 80)
             blob.doc["favorites"] = merge_favorites(blob.doc.get("favorites") or {}, raw_fav)
             incoming_active = incoming.get("active") if isinstance(incoming.get("active"), dict) else None
@@ -1387,6 +1495,13 @@ def create_app(
                 out["minutes"] = round(float(x["minutes"]), 1)
             except (TypeError, ValueError):
                 pass
+        if x.get("peak_f") is not None:
+            try:
+                peak = int(x["peak_f"])
+            except (TypeError, ValueError):
+                peak = None
+            if peak is not None and 50 <= peak <= 230:
+                out["peak_f"] = peak
         return out
 
     @app.get("/api/sessions")
@@ -1469,6 +1584,7 @@ def create_app(
     app.state.blob = blob
     app.state.run_due_schedules = run_due_schedules
     app.state.run_notices = run_notices
+    app.state.note_reading = note_reading
     return app
 
 
