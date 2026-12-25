@@ -1109,9 +1109,8 @@ header {
   font-size: 12px;
   color: var(--muted);
   margin-top: 1px;
-  white-space: nowrap;
+  white-space: normal;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 .lb .bar { margin-top: 6px; }
 .lb.zero .bar { display: none; }
