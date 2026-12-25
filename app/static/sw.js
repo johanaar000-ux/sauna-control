@@ -1,6 +1,7 @@
 // Gate service worker. Push still works. The app shell is not cached here, so a
 // phone that saved the new page cannot keep serving it to Dad. Old shell caches
 // (sauna-shell-v1 and later) are deleted as soon as this worker takes over.
+// shell v3: measured peak on the family board.
 self.addEventListener("install", () => self.skipWaiting());
 
 self.addEventListener("activate", (event) => {

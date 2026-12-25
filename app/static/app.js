@@ -606,7 +606,8 @@
   function rowStats(row) {
     if (!row.count) return "No sessions yet";
     const bits = [sessionWord(row.count), row.time_label || formatMinutes(row.minutes)];
-    if (row.avg_target) bits.push(row.avg_target + "°");
+    if (row.count) bits.push(row.hottest ? row.hottest + "°" : "–");
+    if (row.avg_target) bits.push("set " + row.avg_target + "°");
     return bits.filter(Boolean).join(" · ");
   }
   function fillBar(el, progress) {
@@ -677,13 +678,22 @@
       sessions.textContent = sessionWord(row.count);
       const stat = document.createElement("div");
       stat.className = "stat";
-      stat.textContent = (row.time_label || formatMinutes(row.minutes) || "0m")
-        + (row.avg_target ? " · " + row.avg_target + "°" : "")
-        + (row.streak >= 2 ? " · " + row.streak + "d" : "");
+      const peak = row.hottest ? row.hottest + "°" : "–";
+      stat.textContent = (row.time_label || formatMinutes(row.minutes) || "0m") + " · " + peak;
+      card.append(place, makeAvatar(row), who, sessions, stat);
+      if (row.avg_target || row.streak >= 2) {
+        const extra = document.createElement("div");
+        extra.className = "stat";
+        extra.textContent = [
+          row.avg_target ? "set " + row.avg_target + "°" : "",
+          row.streak >= 2 ? row.streak + "d" : "",
+        ].filter(Boolean).join(" · ");
+        card.appendChild(extra);
+      }
       const bar = document.createElement("div");
       bar.className = "bar";
       fillBar(bar, row.progress);
-      card.append(place, makeAvatar(row), who, sessions, stat, bar);
+      card.appendChild(bar);
       box.appendChild(card);
     }
     return top.map((r) => r.name);
