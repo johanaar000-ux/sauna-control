@@ -70,12 +70,15 @@ from .persist import (
     sanitize_session,
 )
 from .temps import (
+    KEEP_AWAKE_EVERY_S,
     RECORD_EVERY_S,
     compact_reading,
     detect_visits,
     emit,
     expand_readings,
     measured_peak,
+    power_log_line,
+    skip_log_line,
     temp_log_line,
     utc_stamp,
     visit_log_line,
@@ -318,7 +321,9 @@ def create_app(
         "turned_on_by": None,  # name, when turned on from this page
         "seen_on_since": None,  # server time we first saw it on (fallback only)
         "session_start_f": None,  # temp (F) at the start of the current session
-        "last_temp_at": 0,  # last stored reading for the live session
+        "last_temp_at": None,  # last stored reading for the live session
+        "last_keep_awake": 0,
+        "trace_finished": None,
         "lock": asyncio.Lock(),
         "cmd_lock": asyncio.Lock(),
     }
@@ -428,34 +433,59 @@ def create_app(
         )
 
     def restore_active() -> None:
-        """Bring the in-memory session back after a restart, once."""
-        if st.get("_restored"):
-            return
-        st["_restored"] = True
+        """Bring the in-memory session back from the notebook, including after a vault restore."""
         active = blob.doc.get("active")
         if not isinstance(active, dict):
+            return
+        sid = str(active.get("id") or "")
+        if not sid:
             return
         try:
             started = float(active.get("at") or 0)
         except (TypeError, ValueError):
             return
-        if time.time() - started > 6 * 3600:
+        if started and time.time() - started > 6 * 3600:
             return
-        st["session_token"] = active.get("id")
-        st["turned_on_by"] = active.get("by") or None
-        st["seen_on_since"] = started
-        st["session_start_f"] = active.get("start_f")
-        st["session_dev"] = active.get("dev") or ""
-        st["hot_sent"] = bool(active.get("hot_sent"))
-        st["ending_sent"] = bool(active.get("ending_sent"))
-        st["stall_sent"] = bool(active.get("stall_sent"))
-        st["cold_sent"] = bool(active.get("cold_sent"))
-        st["was_on"] = True
-        st["was_hot"] = bool(active.get("hot_sent"))
-        sid = str(active.get("id") or "")
-        readings = expand_readings((blob.trace_for(sid) if sid else {}).get("readings"))
-        if readings:
+        if st.get("session_token") and st.get("session_token") != sid:
+            return
+        st["session_token"] = sid
+        if not st.get("turned_on_by"):
+            st["turned_on_by"] = active.get("by") or None
+        if started and not st.get("seen_on_since"):
+            st["seen_on_since"] = started
+        if active.get("start_f") is not None and st.get("session_start_f") is None:
+            st["session_start_f"] = active.get("start_f")
+        if not st.get("session_dev"):
+            st["session_dev"] = active.get("dev") or ""
+        st["hot_sent"] = bool(active.get("hot_sent") or st.get("hot_sent"))
+        st["ending_sent"] = bool(active.get("ending_sent") or st.get("ending_sent"))
+        st["stall_sent"] = bool(active.get("stall_sent") or st.get("stall_sent"))
+        st["cold_sent"] = bool(active.get("cold_sent") or st.get("cold_sent"))
+        if st.get("was_on") is None:
+            st["was_on"] = True
+        st["was_hot"] = bool(active.get("hot_sent") or st.get("was_hot"))
+        readings = expand_readings(blob.trace_for(sid).get("readings"))
+        if readings and st.get("last_temp_at") is None:
             st["last_temp_at"] = readings[-1]["t"]
+
+    def live_session_id() -> str | None:
+        sid = st.get("session_token")
+        if sid:
+            return str(sid)
+        active = blob.doc.get("active") if isinstance(blob.doc.get("active"), dict) else None
+        sid = (active or {}).get("id")
+        return str(sid) if sid else None
+
+    async def ensure_session(state: SaunaState) -> None:
+        """A heater that is on always needs a session id, even after a restart."""
+        restore_active()
+        if not state.on or st.get("session_token"):
+            return
+        if st.get("seen_on_since") is None:
+            st["seen_on_since"] = time.time()
+        if not st.get("turned_on_by"):
+            st["turned_on_by"] = "Someone"
+        await record_session(st.get("turned_on_by") or "Someone", state)
 
     async def record_session(by: str, state: SaunaState) -> dict | None:
         if st.get("session_token"):
@@ -530,14 +560,13 @@ def create_app(
         return visits
 
     async def note_reading(state: SaunaState, force: bool = False) -> None:
-        sid = st.get("session_token")
+        sid = live_session_id()
         if not sid:
-            active = blob.doc.get("active") if isinstance(blob.doc.get("active"), dict) else None
-            sid = (active or {}).get("id")
-        if not sid:
+            emit(skip_log_line("no-session", on=bool(state.on)))
             return
         cur_f = c_to_f(state.current_c)
         if cur_f is None:
+            emit(skip_log_line("no-temp", sid=str(sid), on=bool(state.on)))
             return
         if state.on:
             try:
@@ -545,8 +574,8 @@ def create_app(
             except Exception as e:
                 log.warning("peak save failed: %s", type(e).__name__)
         now = time.time()
-        last = float(st.get("last_temp_at") or 0)
-        if not force and last and now - last < RECORD_EVERY_S:
+        last = st.get("last_temp_at")
+        if not force and last is not None and now - float(last) < RECORD_EVERY_S:
             return
         reading = {
             "t": now,
@@ -557,14 +586,14 @@ def create_app(
         try:
             stored = await blob.add_reading(str(sid), compact_reading(reading))
         except Exception as e:
-            log.warning("reading save failed: %s", type(e).__name__)
+            emit(skip_log_line("save-failed", sid=str(sid), err=type(e).__name__))
             return
         st["last_temp_at"] = now
         emit(temp_log_line(str(sid), reading))
         try:
             await log_new_visits(str(sid), stored)
         except Exception as e:
-            log.warning("visit guess failed: %s", type(e).__name__)
+            emit(skip_log_line("visit-failed", sid=str(sid), err=type(e).__name__))
 
     async def finish_trace(sid: str, state: SaunaState | None = None) -> None:
         if state is not None:
@@ -592,11 +621,10 @@ def create_app(
         ))
 
     async def on_session_end(state: SaunaState | None = None) -> None:
-        if st.get("cold_sent"):
+        sid = live_session_id()
+        if sid and st.get("trace_finished") == sid:
             return
-        st["cold_sent"] = True
         started = st.get("seen_on_since")
-        sid = st.get("session_token")
         if sid and started:
             try:
                 await blob.stamp_session_minutes(sid, (time.time() - float(started)) / 60)
@@ -605,8 +633,14 @@ def create_app(
         if sid:
             try:
                 await finish_trace(sid, state)
+                st["trace_finished"] = sid
             except Exception as e:
-                log.warning("session trace finish failed: %s", type(e).__name__)
+                emit(skip_log_line("finish-failed", sid=str(sid), err=type(e).__name__))
+        else:
+            emit(skip_log_line("no-session-at-end", on=False))
+        if st.get("cold_sent"):
+            return
+        st["cold_sent"] = True
         long_enough = bool(started) and time.time() - float(started) >= 120
         hot_already = bool(st.get("hot_sent"))
         try:
@@ -624,18 +658,16 @@ def create_app(
         was = st.get("was_on")
         was_hot = st.get("was_hot")
         hot = is_hot(state)
-        if state.on and was is False and not st.get("turned_on_by"):
+        if state.on:
+            await ensure_session(state)
+        if state.on and was is False and st.get("turned_on_by") == "Someone":
             # Turned on somewhere else (panel or MyHarvia app).
-            if st.get("seen_on_since") is None:
-                st["seen_on_since"] = time.time()
-            st["turned_on_by"] = "Someone"
-            await record_session("Someone", state)
             asyncio.create_task(notify(None, hot_by(state), exclude_device=None))
         elif state.on and st.get("seen_on_since") is None:
             st["seen_on_since"] = time.time()
         if state.on and hot and was_hot is False and not st.get("hot_sent"):
             await on_became_hot(state)
-        if was and not state.on:
+        if not state.on and (was or live_session_id()):
             await on_session_end(state)
         if not state.on:
             st["seen_on_since"] = None
@@ -643,7 +675,7 @@ def create_app(
             st["session_start_f"] = None
             st["session_token"] = None
             st["was_hot"] = None
-            st["last_temp_at"] = 0
+            st["last_temp_at"] = None
         else:
             st["was_hot"] = hot
             await note_reading(state)
@@ -1025,6 +1057,7 @@ def create_app(
         sess = require(request)
         body = await request.json()
         on = bool(body.get("on"))
+        emit(power_log_line(on))
         if on and body.get("confirm") is not True:
             raise HTTPException(400, "Confirm before turning on")
         if not s.harvia_configured:
@@ -1041,6 +1074,7 @@ def create_app(
                     return public_state(before, sess)  # already on: don't restart anything
                 if on:
                     st["session_token"] = None
+                    st["trace_finished"] = None
                     st["cold_sent"] = False
                     st["ending_sent"] = False
                     st["stall_sent"] = False
@@ -1256,12 +1290,44 @@ def create_app(
                     log.warning("schedule %s failed: %s", item["id"], type(e).__name__)
         return {"checked": len(items), "started": started}
 
+    async def keep_awake_ping() -> None:
+        url = _env("RENDER_EXTERNAL_URL")
+        if not url:
+            host = _env("RENDER_EXTERNAL_HOSTNAME")
+            url = f"https://{host}" if host else ""
+        if not url:
+            return
+        try:
+            await http.get(url.rstrip("/") + "/health", timeout=10)
+        except Exception as e:
+            emit(skip_log_line("keep-awake-failed", err=type(e).__name__))
+
+    async def keep_awake() -> None:
+        cache = st.get("cache")
+        heater_on = bool(cache and cache[1].on)
+        if not heater_on:
+            return
+        now = time.time()
+        last = float(st.get("last_keep_awake") or 0)
+        if last and now - last < KEEP_AWAKE_EVERY_S:
+            return
+        st["last_keep_awake"] = now
+        ping = getattr(app.state, "keep_awake_ping", None) or keep_awake_ping
+        await ping()
+
     async def schedule_loop() -> None:
         await asyncio.sleep(20)
+        try:
+            if s.harvia_configured:
+                await read_state(max_age=0)
+                await keep_awake()
+        except Exception as e:
+            emit(skip_log_line("startup-read-failed", err=type(e).__name__))
         while True:
             try:
                 await run_due_schedules()
                 await run_notices()
+                await keep_awake()
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -1404,9 +1470,11 @@ def create_app(
             return {"notices": 0}
         try:
             state = await read_state(max_age=0)
-        except (HarviaError, httpx.HTTPError):
+        except (HarviaError, httpx.HTTPError) as e:
+            emit(skip_log_line("read-failed", err=type(e).__name__))
             return {"notices": 0}
         if not state.on:
+            await keep_awake()
             return {"notices": 0}
         sent = 0
         off = turns_off_at(state)
@@ -1441,6 +1509,7 @@ def create_app(
                     except Exception:
                         pass
                     sent += 1
+        await keep_awake()
         return {"notices": sent}
 
     def _ts(d: dict | None) -> float:
@@ -1478,8 +1547,13 @@ def create_app(
             blob.doc["favorites"] = merge_favorites(blob.doc.get("favorites") or {}, raw_fav)
             incoming_active = incoming.get("active") if isinstance(incoming.get("active"), dict) else None
             current_active = blob.doc.get("active") if isinstance(blob.doc.get("active"), dict) else None
+            live_id = st.get("session_token")
+            if incoming_active and live_id and current_active and current_active.get("id") == live_id:
+                if incoming_active.get("id") != live_id:
+                    incoming_active = None
             if incoming_active and (current_active is None or _ts(incoming_active) >= _ts(current_active)):
                 blob.doc["active"] = incoming_active
+                restore_active()
             if blob.doc.get("cold") is None and isinstance(incoming.get("cold"), dict):
                 blob.doc["cold"] = incoming["cold"]
             await blob.write()
@@ -1585,6 +1659,7 @@ def create_app(
     app.state.run_due_schedules = run_due_schedules
     app.state.run_notices = run_notices
     app.state.note_reading = note_reading
+    app.state.keep_awake = keep_awake
     return app
 
 

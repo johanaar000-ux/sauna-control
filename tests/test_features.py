@@ -144,6 +144,7 @@ def test_missed_schedule_is_a_clear_alert(monkeypatch):
 
 
 def test_hot_push_and_session_notices(monkeypatch):
+    monkeypatch.setenv("SAUNA_GIFT_REVEAL", "2099-01-01T00:00:00-08:00")
     monkeypatch.setenv("VAPID_PUBLIC_KEY", "pub")
     monkeypatch.setenv("VAPID_PRIVATE_KEY", "priv")
     app, fake, store = make(monkeypatch)

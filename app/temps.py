@@ -44,6 +44,9 @@ TARGET_DROP_GRACE_S = 480
 
 TEMP_PREFIX = "SAUNA_TEMP"
 VISIT_PREFIX = "SAUNA_VISIT"
+SKIP_PREFIX = "SAUNA_TEMP_SKIP"
+POWER_PREFIX = "SAUNA_POWER"
+KEEP_AWAKE_EVERY_S = 4 * 60
 
 
 def utc_stamp(ts: float) -> str:
@@ -239,6 +242,15 @@ def temp_log_line(sid: str, reading: dict) -> str:
 def visit_log_line(sid: str, kind: str, **fields) -> str:
     payload = {"sid": str(sid), "kind": kind, **fields}
     return VISIT_PREFIX + " " + json.dumps(payload, separators=(",", ":"), sort_keys=True)
+
+
+def skip_log_line(reason: str, **fields) -> str:
+    payload = {"reason": reason, **fields}
+    return SKIP_PREFIX + " " + json.dumps(payload, separators=(",", ":"), sort_keys=True)
+
+
+def power_log_line(on: bool) -> str:
+    return POWER_PREFIX + " " + json.dumps({"on": bool(on)}, separators=(",", ":"))
 
 
 def emit(line: str) -> None:
